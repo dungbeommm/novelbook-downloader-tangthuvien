@@ -24,6 +24,9 @@ Chương khoá/VIP: extension trả lỗi khoá -> bỏ qua, ghi skipped.
 """
 import html as htmlmod
 import io
+import os
+import queue
+import threading
 import json
 import random
 import re
@@ -63,19 +66,48 @@ def log(msg):
 # ---------------------------------------------------------------------------
 # Host bridge pacing + 429/403 stop: bọc Host.http_fetch của engine.
 # ---------------------------------------------------------------------------
-_pace = {"last": 0.0, "gap": PAGE_DELAY}
+_tls = threading.local()          # pacing riêng từng luồng truyện
+_circuit = {"until": 0.0, "strikes": 0, "hits": 0}
+_circuit_lock = threading.Lock()
 _orig_http_fetch = vbook_engine.Host.http_fetch
 
 
+def _trip_circuit(status):
+    with _circuit_lock:
+        _circuit["strikes"] += 1
+        _circuit["hits"] += 1
+        backoff = min(300, 30 * (2 ** min(_circuit["strikes"] - 1, 4)))
+        _circuit["until"] = time.time() + backoff + random.uniform(0, 10)
+        log(f"CIRCUIT BREAKER HTTP {status}: pause nguồn {backoff}s "
+            f"(lần {_circuit['hits']})")
+        return backoff
+
+
+def _wait_circuit():
+    while True:
+        with _circuit_lock:
+            wait = _circuit["until"] - time.time()
+        if wait <= 0:
+            return
+        time.sleep(min(wait, 5))
+
+
 def _paced_http_fetch(self, url, options_json):
-    wait = _pace["last"] + _pace["gap"] + random.uniform(0, 0.8) - time.time()
+    _wait_circuit()
+    gap = getattr(_tls, "gap", PAGE_DELAY)
+    last = getattr(_tls, "last", 0.0)
+    wait = last + gap + random.uniform(0, 0.8) - time.time()
     if wait > 0:
         time.sleep(wait)
-    _pace["last"] = time.time()
+    _tls.last = time.time()
     hid = _orig_http_fetch(self, url, options_json)
     status = self.http_entries[hid]["status"]
     if status in (429, 403):
+        _trip_circuit(status)
         raise StopRun(f"HTTP {status} at {url}")
+    if status and status < 400:
+        with _circuit_lock:
+            _circuit["strikes"] = max(0, _circuit["strikes"] - 1)
     return hid
 
 
@@ -95,7 +127,7 @@ class Client:
         self._last_cover = 0.0
 
     def _run(self, role, *args, gap=PAGE_DELAY):
-        _pace["gap"] = gap
+        _tls.gap = gap
         return self.ext.run(role, *args)
 
     def catalog_page(self, page):
@@ -103,13 +135,15 @@ class Client:
         return out.get("data") or [], out.get("data2")
 
     def detail(self, link):
+        _tls.gap = PAGE_DELAY
         return self.ext.detail(link) or {}
 
     def toc(self, link):
+        _tls.gap = PAGE_DELAY
         return self.ext.toc(link) or []
 
     def chap(self, url):
-        _pace["gap"] = CHAPTER_DELAY
+        _tls.gap = CHAPTER_DELAY
         return self.ext.chap(url)
 
     def get_bytes(self, url):
@@ -119,6 +153,7 @@ class Client:
         self._last_cover = time.time()
         r = self.s.get(url, timeout=40)
         if r.status_code in (429, 403):
+            _trip_circuit(r.status_code)
             raise StopRun(f"HTTP {r.status_code} at {url}")
         return r
 
@@ -177,6 +212,24 @@ def fetch_catalog(client):
         if page > 200:
             break
     return out
+
+
+def fetch_catalog_cached(client, storage):
+    """Ưu tiên catalog stories.json trong bucket (tránh 40 luồng x 35 trang
+    dội vào web); chưa có/thiếu thì quét qua extension rồi ghi lại."""
+    try:
+        cached = storage.read_json(f"{CATALOG_DIR}/stories.json")
+    except Exception:
+        cached = None
+    if cached and len(cached) >= 300:
+        log(f"catalog từ bucket stories.json: {len(cached)} truyện")
+        return cached
+    books = fetch_catalog(client)
+    try:
+        storage.write_json(f"{CATALOG_DIR}/stories.json", books)
+    except Exception as e:
+        log(f"ghi catalog cache lỗi (bỏ qua): {e}")
+    return books
 
 
 def lane_books(books, lane, lanes=TOTAL_LANES):
@@ -245,6 +298,7 @@ class LocalStorage:
 
     def __init__(self, root):
         self.root = Path(root)
+        self._lock = threading.RLock()
 
     def _dir(self, folder):
         return self.root / PREFIX / folder
@@ -257,10 +311,12 @@ class LocalStorage:
         d = self._dir(folder)
         d.mkdir(parents=True, exist_ok=True)
         p = d / name
+        tmp = d / f".{name}.{threading.get_ident()}.tmp"
         if isinstance(data, str):
-            p.write_text(data, encoding="utf-8")
+            tmp.write_text(data, encoding="utf-8")
         else:
-            p.write_bytes(data)
+            tmp.write_bytes(data)
+        tmp.replace(p)
 
     def read_json(self, rel):
         p = self.root / rel
@@ -272,7 +328,7 @@ class LocalStorage:
     def write_json(self, rel, obj):
         p = self.root / rel
         p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_suffix(".tmp")
+        tmp = p.with_name(f".{p.name}.{threading.get_ident()}.tmp")
         tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=1),
                        encoding="utf-8")
         tmp.replace(p)
@@ -293,6 +349,7 @@ class BucketStorage:
         self._pending = []
         self._existing_cache = {}
         self._last_flush = time.time()
+        self._lock = threading.RLock()
 
     def existing_files(self, folder):
         if folder not in self._existing_cache:
@@ -320,11 +377,12 @@ class BucketStorage:
         self._pending.append((str(local), remote))
 
     def write_story_file(self, folder, name, data):
-        self._stage(f"{PREFIX}/{folder}/{name}", data)
-        self._existing_cache.setdefault(folder, set()).add(name)
-        if (len(self._pending) >= FLUSH_EVERY_FILES
-                or time.time() - self._last_flush >= FLUSH_EVERY_SECONDS):
-            self.flush()
+        with self._lock:
+            self._stage(f"{PREFIX}/{folder}/{name}", data)
+            self._existing_cache.setdefault(folder, set()).add(name)
+            if (len(self._pending) >= FLUSH_EVERY_FILES
+                    or time.time() - self._last_flush >= FLUSH_EVERY_SECONDS):
+                self.flush()
 
     def read_json(self, rel):
         import tempfile
@@ -336,17 +394,28 @@ class BucketStorage:
             return None
 
     def write_json(self, rel, obj):
-        self._stage(rel, json.dumps(obj, ensure_ascii=False, indent=1))
-        self.flush()
+        with self._lock:
+            self._stage(rel, json.dumps(obj, ensure_ascii=False, indent=1))
+            self.flush()
 
     def flush(self):
-        if not self._pending:
-            return
-        from huggingface_hub import batch_bucket_files
-        adds, self._pending = self._pending, []
-        batch_bucket_files(BUCKET, add=adds, token=self.token)
-        self._last_flush = time.time()
-        log(f"  flushed {len(adds)} files -> bucket")
+        with self._lock:
+            if not self._pending:
+                return
+            from huggingface_hub import batch_bucket_files
+            adds, self._pending = self._pending, []
+            for attempt in range(3):
+                try:
+                    batch_bucket_files(BUCKET, add=adds, token=self.token)
+                    break
+                except Exception as e:
+                    log(f"  flush lỗi lần {attempt + 1}: {e}")
+                    if attempt == 2:
+                        self._pending = adds + self._pending
+                        raise
+                    time.sleep(5 * (attempt + 1) + random.uniform(0, 3))
+            self._last_flush = time.time()
+            log(f"  flushed {len(adds)} files -> bucket")
 
 
 LOCK_WORDS = ("khoá", "khóa", "vip", "lock", "trả phí", "mua chương")
@@ -358,13 +427,39 @@ def download_story(client, storage, book, stop_flag=None):
     folder = safe_name(title)
     link = book["link"]
     log(f"== {title} ({link})")
-    detail = client.detail(link)
+    detail = {}
+    for attempt in range(3):
+        try:
+            detail = client.detail(link)
+            if detail:
+                break
+        except StopRun:
+            _wait_circuit()
+            if attempt == 2:
+                raise
+        except Exception as e:
+            log(f"  detail lỗi lần {attempt + 1}: {e}")
+            time.sleep(3 * (attempt + 1))
     if not detail:
-        raise RuntimeError("extension detail trống")
+        raise RuntimeError("extension detail trống sau 3 lần thử")
     title = clean_title(detail.get("name")) or title
     folder = safe_name(title)
-    toc = client.toc(link)
+    toc = []
+    for attempt in range(3):
+        try:
+            toc = client.toc(link)
+            if toc:
+                break
+        except StopRun:
+            _wait_circuit()
+            if attempt == 2:
+                raise
+        except Exception as e:
+            log(f"  toc lỗi lần {attempt + 1}: {e}")
+            time.sleep(3 * (attempt + 1))
     toc = [c for c in toc if (c.get("url") or c.get("link"))]
+    if not toc:
+        raise RuntimeError("extension toc trống sau 3 lần thử")
     existing = storage.existing_files(folder)
     existing_idx = set()
     for name in existing:
@@ -406,18 +501,32 @@ def download_story(client, storage, book, stop_flag=None):
         if idx in existing_idx:
             labels.append(label)
             continue
-        try:
-            raw = client.chap(ch.get("url") or ch.get("link"))
-        except StopRun:
-            raise
-        except ExtensionError as e:
-            msg = str(e).lower()
+        raw, chap_err = None, None
+        for attempt in range(4):
+            try:
+                raw = client.chap(ch.get("url") or ch.get("link"))
+                chap_err = None
+                break
+            except StopRun as e:
+                chap_err = e
+                _wait_circuit()   # circuit-breaker: pause rồi thử lại
+                continue
+            except ExtensionError as e:
+                chap_err = e
+                if any(w in str(e).lower() for w in LOCK_WORDS):
+                    break
+                log(f"  ch {idx} lỗi tạm lần {attempt + 1}: {e}")
+                time.sleep(5 * (attempt + 1) + random.uniform(0, 3))
+        if chap_err is not None:
+            if isinstance(chap_err, StopRun):
+                raise chap_err
+            msg = str(chap_err).lower()
             if any(w in msg for w in LOCK_WORDS):
                 skipped.append(idx)
-                log(f"  ch {idx} khoá/VIP, bỏ qua: {e}")
+                log(f"  ch {idx} khoá/VIP, bỏ qua: {chap_err}")
                 continue
-            failed.append({"number": idx, "error": str(e)[:200]})
-            log(f"  ch {idx} extension FAILED: {e}")
+            failed.append({"number": idx, "error": str(chap_err)[:200]})
+            log(f"  ch {idx} extension FAILED sau retry: {chap_err}")
             continue
         text = clean_text(raw)
         # Bỏ dòng tiêu đề chương lặp ở đầu (extension chap chèn <h2>).
@@ -475,47 +584,81 @@ def download_story(client, storage, book, stop_flag=None):
 
 
 def run_books(client, storage, books, progress, progress_rel,
-              max_stories=0, deadline=None, stop_flag=None):
-    """Chạy danh sách truyện, lưu progress sau mỗi truyện."""
-    stories = progress.setdefault("stories", {})
-    ran = 0
-    for book in books:
-        rec = stories.get(book["slug"]) or {}
-        if rec.get("status") in ("done", "partial"):
-            continue
-        if max_stories and ran >= max_stories:
-            log("Đạt giới hạn số truyện.")
-            break
-        if deadline and time.time() > deadline:
-            log("Hết ngân sách thời gian.")
-            break
-        if stop_flag is not None and stop_flag():
-            log("Dừng theo yêu cầu.")
-            break
-        try:
-            stories[book["slug"]] = download_story(
-                client, storage, book, stop_flag=stop_flag)
-        except StopRun as e:
-            storage.flush()
-            stories[book["slug"]] = {
-                "title": book["title"], "slug": book["slug"],
-                "status": "failed", "error": f"STOPPED: {e} (resume sau)",
-                "updated_at": datetime.now(timezone.utc).isoformat()}
-            progress["updated_at"] = datetime.now(timezone.utc).isoformat()
-            storage.write_json(progress_rel, progress)
-            log(f"STOP RUN: {e}. Đã lưu progress; chạy lại để resume.")
-            return ran, True
-        except Exception as e:
-            stories[book["slug"]] = {
-                "title": book["title"], "slug": book["slug"],
-                "status": "failed", "error": str(e)[:300],
-                "updated_at": datetime.now(timezone.utc).isoformat()}
-            log(f"FAILED {book['title']}: {e}")
-        ran += 1
-        progress["updated_at"] = datetime.now(timezone.utc).isoformat()
-        storage.write_json(progress_rel, progress)
-    return ran, False
+              max_stories=0, deadline=None, stop_flag=None, threads=1):
+    """Chạy lát truyện: mỗi luồng 1 truyện riêng tại một thời điểm.
 
+    threads>1: mỗi worker có Client/extension riêng, lấy truyện từ hàng
+    đợi của lát (không trùng), progress ghi atomic dưới lock.
+    """
+    stories = progress.setdefault("stories", {})
+    todo = [b for b in books
+            if (stories.get(b["slug"]) or {}).get("status")
+            not in ("done", "partial")]
+    if max_stories:
+        todo = todo[:max_stories]
+    threads = max(1, min(int(threads or 1), len(todo) or 1))
+    log(f"run_books: {len(todo)} truyện, {threads} luồng truyện song song")
+    q = queue.Queue()
+    for b in todo:
+        q.put(b)
+    state = {"ran": 0, "stopped": False}
+    lock = threading.Lock()
+
+    def save_progress():
+        progress["updated_at"] = datetime.now(timezone.utc).isoformat()
+        try:
+            storage.write_json(progress_rel, progress)
+        except Exception as e:
+            log(f"ghi progress lỗi (resume bằng file đã có): {e}")
+
+    def worker(wid):
+        wclient = client if (threads == 1 and wid == 0) else Client()
+        while True:
+            if state["stopped"] or (stop_flag and stop_flag()):
+                return
+            if deadline and time.time() > deadline:
+                log("Hết ngân sách thời gian.")
+                return
+            try:
+                book = q.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                rec = download_story(wclient, storage, book,
+                                     stop_flag=stop_flag)
+            except StopRun as e:
+                rec = {"title": book["title"], "slug": book["slug"],
+                       "status": "failed",
+                       "error": f"STOPPED: {e} (resume sau)",
+                       "updated_at": datetime.now(timezone.utc).isoformat()}
+                log(f"STOP luồng {wid}: {e}")
+                with lock:
+                    state["stopped"] = True
+            except Exception as e:
+                rec = {"title": book["title"], "slug": book["slug"],
+                       "status": "failed", "error": str(e)[:300],
+                       "updated_at": datetime.now(timezone.utc).isoformat()}
+                log(f"FAILED {book['title']}: {e}")
+            with lock:
+                stories[book["slug"]] = rec
+                state["ran"] += 1
+                save_progress()
+            q.task_done()
+
+    if threads == 1:
+        worker(0)
+    else:
+        pool = [threading.Thread(target=worker, args=(i,), daemon=True)
+                for i in range(threads)]
+        for t in pool:
+            t.start()
+        for t in pool:
+            t.join()
+    try:
+        storage.flush()
+    except Exception as e:
+        log(f"flush cuối lỗi: {e}")
+    return state["ran"], state["stopped"]
 
 def progress_summary(progress, catalog_len=None):
     stories = (progress or {}).get("stories") or {}

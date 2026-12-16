@@ -36,6 +36,7 @@ def main():
     ap.add_argument("--shard", default="0/1")
     ap.add_argument("--max-stories", type=int, default=0)
     ap.add_argument("--max-minutes", type=int, default=330)
+    ap.add_argument("--threads", type=int, default=8)
     ap.add_argument("--out", default="test-output")
     args = ap.parse_args()
     client = tt.Client()
@@ -90,7 +91,7 @@ def main():
 
     # run
     deadline = time.time() + args.max_minutes * 60
-    books = tt.fetch_catalog(client)
+    books = tt.fetch_catalog_cached(client, storage)
     print(f"Catalog: {len(books)} truyện đã hoàn thành", flush=True)
     if shard == 0:
         storage.write_json(f"{tt.CATALOG_DIR}/stories.json", books)
@@ -102,7 +103,7 @@ def main():
           f"đã xong {done}", flush=True)
     ran, stopped = tt.run_books(client, storage, mine, progress, progress_rel,
                                 max_stories=args.max_stories,
-                                deadline=deadline)
+                                deadline=deadline, threads=args.threads)
     print("Kết quả:", json.dumps(
         tt.progress_summary(progress, len(books)), ensure_ascii=False),
         f"| chạy lượt này {ran} truyện, stopped={stopped}", flush=True)

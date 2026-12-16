@@ -14,6 +14,10 @@ on:
         description: "Tổng số luồng gồm 20 Space HF (Actions 0..19, Space 20..39)"
         required: true
         default: "40"
+      threads:
+        description: "Số luồng truyện song song mỗi job"
+        required: true
+        default: "8"
       max_minutes:
         description: "Ngân sách phút cho mỗi job"
         required: true
@@ -61,4 +65,4 @@ jobs:
           python tangthuvien_cli.py run
           --shard ${{ matrix.shard }}/${{ inputs.total_lanes }}
           --max-minutes ${{ inputs.max_minutes }}
-          --max-stories ${{ inputs.max_stories }}
+          --max-stories ${{ inputs.max_stories }} --threads ${{ inputs.threads }}
