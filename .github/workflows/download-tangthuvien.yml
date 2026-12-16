@@ -11,9 +11,9 @@ on:
         required: true
         default: "20"
       total_lanes:
-        description: "Tổng số luồng gồm Space HF (Actions 0..19, Space 20)"
+        description: "Tổng số luồng gồm 20 Space HF (Actions 0..19, Space 20..39)"
         required: true
-        default: "21"
+        default: "40"
       max_minutes:
         description: "Ngân sách phút cho mỗi job"
         required: true
