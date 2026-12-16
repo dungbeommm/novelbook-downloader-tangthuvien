@@ -1,6 +1,10 @@
 # Tool tải Tàng Thư Viện
 
 Tải **toàn bộ truyện đã hoàn thành** của [tangthuvien.org](https://tangthuvien.org)
+bằng **extension vBook "Tàng Thư Viện (ORG)" của Alex v1** chạy qua
+vBook engine (QuickJS + libvbcrypto) đóng gói trong repo (`ext/`,
+`vbook_engine.py`, `assets/`). Catalog/detail/toc/chap đều qua extension;
+bản ivanzzz dùng WebView Android nên không chạy trên Linux.
 vào bucket Hugging Face `uri410/NovelBook_TruyenCloud`:
 
 ```

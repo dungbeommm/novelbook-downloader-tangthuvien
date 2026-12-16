@@ -1,83 +1,122 @@
 #!/usr/bin/env python3
-"""Core tải Tàng Thư Viện (tangthuvien.org) — truyện đã hoàn thành.
+"""Core tải Tàng Thư Viện bằng EXTENSION VBOOK (Young chốt 2026-12-16).
 
-Dùng chung cho GitHub Actions và HF Space. Đích trong bucket
-uri410/NovelBook_TruyenCloud:
+Extension: "Tàng Thư Viện (ORG)" của Alex, version 1, source
+https://tangthuvien.org, plugin.zip trong registry vBook
+(https://www.vbookext.me/api/plugin.json). Script mã hoá được giải bằng
+libvbcrypto qua vbook_engine.py (QuickJS host bridge, port từ
+hf-space-bulkext). Bản ivanzzz v2 dùng Engine.newBrowser (WebView
+Android) nên không chạy trên Linux Actions/Space; bản Alex chạy fetch
+thuần và đã test thật catalog/detail/toc/chap.
+
+Mọi dữ liệu truyện đi qua extension:
+  Catalog  search.js với input "/api/book?status=COMPLETED", phân trang
+           bằng data2 (trang kế) — toàn bộ truyện đã hoàn thành.
+  Detail   detail.js, Toc toc.js, Chap chap.js.
+Không gọi API chương trực tiếp của web nữa. Cover tải bằng requests từ
+URL extension trả về. HTTP 429/403 (host bridge chặn) -> StopRun, lưu
+progress, resume sau. Nhịp chậm: mọi request qua host đều giãn cách.
+
+Đích bucket uri410/NovelBook_TruyenCloud:
   KhoTruyen/DaXong/<folder tên truyện>/info.json + cover.png
                                         + NNNN - <tên chương>.txt
-
-API (đã test thật 2026-12-16, ẩn danh):
-  Catalog  GET /api/book?status=COMPLETED&page=N&size=50
-  Detail   GET /api/book/id/<id>
-  Toc      GET /api/chapter/select-list?bookId=<id>   (isLock = khoá/VIP)
-  Chapter  GET /api/v2/chapters/<id>, content = base64(AES-256-CBC)+"."+base64(IV)
-Chương khoá bị bỏ qua và ghi skipped, không bypass. HTTP 429/403 dừng
-toàn bộ vòng chạy (StopRun) để resume sau, không hammer.
+Chương khoá/VIP: extension trả lỗi khoá -> bỏ qua, ghi skipped.
 """
-import base64, html as htmlmod, io, json, random, re, subprocess, time
-import unicodedata
+import html as htmlmod
+import io
+import json
+import random
+import re
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 import requests
 
-API = "https://api.apptruyen.lol"
+import vbook_engine
+from vbook_engine import ExtensionError, VBookExtension
+
 SITE = "https://tangthuvien.org"
 BUCKET = "uri410/NovelBook_TruyenCloud"
 PREFIX = "KhoTruyen/DaXong"
 CATALOG_DIR = "_catalog_tangthuvien"
-AES_KEY = base64.b64decode("KEBsZLZ/tAWRnep69QA8rfeCufLtunbeCyDLJ/v2DjY=")
-UA = ("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 "
-      "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36")
+EXT_DIR = Path(__file__).resolve().parent / "ext"
+COMPLETED_INPUT = "/api/book?status=COMPLETED"
+UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+      "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
 CHAPTER_DELAY = 2.0
-API_DELAY = 1.5
+PAGE_DELAY = 1.5
 
 
 class StopRun(Exception):
-    """429/403: dừng mọi thứ, lưu state, resume sau."""
+    """429/403 hoặc dừng tay: lưu state, resume sau."""
 
 
 def log(msg):
     print(f"[{datetime.now().strftime('%H:%M:%S')}] {msg}", flush=True)
 
 
-class Client:
-    def __init__(self):
-        self.s = requests.Session()
-        self.s.headers.update({"User-Agent": UA,
-                               "Accept": "application/json, text/html"})
-        self._last = 0.0
+# ---------------------------------------------------------------------------
+# Host bridge pacing + 429/403 stop: bọc Host.http_fetch của engine.
+# ---------------------------------------------------------------------------
+_pace = {"last": 0.0, "gap": PAGE_DELAY}
+_orig_http_fetch = vbook_engine.Host.http_fetch
 
-    def _pace(self, min_gap):
-        wait = self._last + min_gap + random.uniform(0, 0.8) - time.time()
+
+def _paced_http_fetch(self, url, options_json):
+    wait = _pace["last"] + _pace["gap"] + random.uniform(0, 0.8) - time.time()
+    if wait > 0:
+        time.sleep(wait)
+    _pace["last"] = time.time()
+    hid = _orig_http_fetch(self, url, options_json)
+    status = self.http_entries[hid]["status"]
+    if status in (429, 403):
+        raise StopRun(f"HTTP {status} at {url}")
+    return hid
+
+
+vbook_engine.Host.http_fetch = _paced_http_fetch
+
+
+class Client:
+    """Extension vBook Tàng Thư Viện (Alex) chạy qua vbook_engine."""
+
+    def __init__(self, ext_dir=None):
+        self.ext = VBookExtension(str(ext_dir or EXT_DIR))
+        meta = self.ext.metadata
+        log(f"Extension vBook: {meta.get('name')} v{meta.get('version')} "
+            f"bởi {meta.get('author')} ({meta.get('source')})")
+        self.s = requests.Session()
+        self.s.headers.update({"User-Agent": UA})
+        self._last_cover = 0.0
+
+    def _run(self, role, *args, gap=PAGE_DELAY):
+        _pace["gap"] = gap
+        return self.ext.run(role, *args)
+
+    def catalog_page(self, page):
+        out = self._run("search", COMPLETED_INPUT, str(page)) or {}
+        return out.get("data") or [], out.get("data2")
+
+    def detail(self, link):
+        return self.ext.detail(link) or {}
+
+    def toc(self, link):
+        return self.ext.toc(link) or []
+
+    def chap(self, url):
+        _pace["gap"] = CHAPTER_DELAY
+        return self.ext.chap(url)
+
+    def get_bytes(self, url):
+        wait = self._last_cover + 1.0 - time.time()
         if wait > 0:
             time.sleep(wait)
-        self._last = time.time()
-
-    def get(self, url, min_gap=API_DELAY, retries=3, params=None):
-        last = None
-        for attempt in range(retries):
-            self._pace(min_gap)
-            try:
-                r = self.s.get(url, params=params, timeout=40)
-            except requests.RequestException as e:
-                last = e
-                time.sleep(10 * (attempt + 1))
-                continue
-            if r.status_code in (429, 403):
-                raise StopRun(f"HTTP {r.status_code} at {url}")
-            if r.status_code >= 500:
-                last = RuntimeError(f"HTTP {r.status_code} at {url}")
-                time.sleep(10 * (attempt + 1))
-                continue
-            return r
-        raise RuntimeError(f"GET failed after {retries} tries: {url} ({last})")
-
-    def get_json(self, url, min_gap=API_DELAY, params=None):
-        r = self.get(url, min_gap=min_gap, params=params)
-        if r.status_code != 200:
-            raise RuntimeError(f"HTTP {r.status_code} at {url}")
-        return r.json()
+        self._last_cover = time.time()
+        r = self.s.get(url, timeout=40)
+        if r.status_code in (429, 403):
+            raise StopRun(f"HTTP {r.status_code} at {url}")
+        return r
 
 
 def clean_title(name):
@@ -102,88 +141,52 @@ def chapter_filename(idx, label):
 
 
 def fetch_catalog(client):
-    """Toàn bộ truyện COMPLETED. Trả list dict gọn."""
-    out, page = [], 1
+    """Toàn bộ truyện đã hoàn thành qua extension search.js."""
+    out, page, seen = [], 1, set()
     while True:
-        j = client.get_json(f"{API}/api/book",
-                            params={"status": "COMPLETED", "page": page,
-                                    "size": 50})
-        data = j.get("data") or []
-        meta = j.get("meta") or {}
-        for b in data:
-            if b.get("status") != "COMPLETED":
+        items, nxt = client.catalog_page(page)
+        added = 0
+        for it in items:
+            link = (it.get("link") or "").strip()
+            if not link or link in seen:
                 continue
+            seen.add(link)
+            m = re.search(r"/book/([a-f0-9]+)", link)
             out.append({
-                "id": b.get("_id"), "slug": b.get("slugId"),
-                "title": clean_title(b.get("name")),
-                "raw_title": b.get("name"),
-                "last_chapter": b.get("lastChapter"),
-                "translate_type": b.get("translateType"),
+                "id": m.group(1) if m else link,
+                "slug": m.group(1) if m else link,
+                "link": link,
+                "title": clean_title(it.get("name")),
+                "raw_title": it.get("name"),
+                "cover": it.get("cover") or "",
+                "last_chapter": None,
+                "translate_type": None,
             })
-        total_pages = meta.get("totalPages")
-        log(f"catalog page {page}/{total_pages or '?'}: +{len(data)} "
-            f"(tổng {len(out)}/{meta.get('totalDocs') or '?'})")
-        if not data or (total_pages and page >= total_pages):
+            added += 1
+        log(f"catalog (extension) page {page}: +{added} (tổng {len(out)})")
+        if not items or not nxt:
             break
-        page += 1
-        if page > 100:
+        try:
+            page = int(nxt)
+        except (TypeError, ValueError):
             break
-    seen, uniq = set(), []
-    for b in out:
-        if b["slug"] in seen:
-            continue
-        seen.add(b["slug"])
-        uniq.append(b)
-    return uniq
-
-
-def is_locked(v):
-    return v is True or v == 1 or (
-        isinstance(v, str) and v.strip().lower() in ("true", "1"))
-
-
-def decrypt(packed):
-    parts = str(packed or "").split(".", 1)
-    ct = base64.b64decode(parts[0])
-    iv = base64.b64decode(parts[1]) if len(parts) > 1 and parts[1] else b"\0" * 16
-    try:
-        from Crypto.Cipher import AES
-        raw = AES.new(AES_KEY, AES.MODE_CBC, iv).decrypt(ct)
-        pad = raw[-1]
-        if 1 <= pad <= 16:
-            raw = raw[:-pad]
-        return raw.decode("utf-8", "replace")
-    except ImportError:
-        p = subprocess.run(["openssl", "enc", "-aes-256-cbc", "-d",
-                            "-K", AES_KEY.hex(), "-iv", iv.hex()],
-                           input=ct, capture_output=True)
-        if p.returncode != 0:
-            raise RuntimeError(f"openssl decrypt failed: {p.stderr[:120]!r}")
-        return p.stdout.decode("utf-8", "replace")
+        if page > 200:
+            break
+    return out
 
 
 def clean_text(text):
+    text = str(text or "")
     if "<" in text and ">" in text:
         text = re.sub(r"(?i)<br\s*/?>", "\n", text)
         text = re.sub(r"(?i)</p\s*>", "\n\n", text)
+        text = re.sub(r"(?i)</h[1-6]\s*>", "\n\n", text)
         text = re.sub(r"<[^>]+>", "", text)
         text = htmlmod.unescape(text)
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     text = re.sub(r"[ \t]+\n", "\n", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
-
-
-def author_of(detail):
-    a = detail.get("author")
-    if isinstance(a, dict) and a.get("name"):
-        return a["name"].strip()
-    for src in (detail.get("shortDescription") or "",
-                detail.get("description") or ""):
-        m = re.search(r"Tác giả:\s*([^\n\r<]+)", src)
-        if m:
-            return m.group(1).strip()
-    return ""
 
 
 def to_png(raw):
@@ -198,22 +201,19 @@ def to_png(raw):
         return None
 
 
-def fetch_cover_png(client, detail, slug):
-    urls = []
-    for c in detail.get("cover") or []:
-        if isinstance(c, dict) and c.get("url"):
-            urls.append(c["url"])
-    cands = []
-    for u in urls:
-        cands += [u.replace("cdn.apptruyen.net", "cdn.truyenonl.net"), u,
-                  u.replace("cdn.truyenonl.net", "cdn.apptruyen.net")]
+def fetch_cover_png(client, cover_url):
+    if not cover_url:
+        return None
+    cands = [cover_url,
+             cover_url.replace("cdn.apptruyen.net", "cdn.truyenonl.net"),
+             cover_url.replace("cdn.truyenonl.net", "cdn.apptruyen.net")]
     seen = set()
     for url in cands:
         if url in seen:
             continue
         seen.add(url)
         try:
-            r = client.get(url, retries=2)
+            r = client.get_bytes(url)
         except StopRun:
             raise
         except Exception as e:
@@ -223,30 +223,11 @@ def fetch_cover_png(client, detail, slug):
             png = to_png(r.content)
             if png:
                 return png
-    if slug:
-        try:
-            r = client.get(f"{SITE}/{slug}", retries=2)
-            m = re.search(r'og:image[^>]*content="([^"]+)"', r.text)
-            if m:
-                for url in [m.group(1), m.group(1).replace(
-                        "cdn.apptruyen.net", "cdn.truyenonl.net")]:
-                    rr = client.get(url, retries=2)
-                    if rr.status_code == 200 and len(rr.content) > 2000:
-                        png = to_png(rr.content)
-                        if png:
-                            return png
-        except StopRun:
-            raise
-        except Exception as e:
-            log(f"  cover og:image failed: {e}")
     return None
 
 
 # ---------------------------------------------------------------------------
 # Storage: local dir / bucket mount (/data) / HF bucket API.
-# Interface: existing_files(folder)->set[str]; write_story_file(folder,name,data)
-#            read_json(rel)->obj|None; write_json(rel,obj); flush()
-# folder = tên folder truyện (dưới PREFIX). rel = path tương đối bucket.
 # ---------------------------------------------------------------------------
 class LocalStorage:
     """Ghi vào thư mục local có cấu trúc như bucket (test / Space mount)."""
@@ -298,7 +279,7 @@ class BucketStorage:
         self.api = HfApi(token=token)
         self.staging = Path(staging)
         self.staging.mkdir(parents=True, exist_ok=True)
-        self._pending = []          # (local_path, remote_path)
+        self._pending = []
         self._existing_cache = {}
 
     def existing_files(self, folder):
@@ -354,65 +335,67 @@ class BucketStorage:
         log(f"  flushed {len(adds)} files -> bucket")
 
 
+LOCK_WORDS = ("khoá", "khóa", "vip", "lock", "trả phí", "mua chương")
+
+
 def download_story(client, storage, book, stop_flag=None):
-    """Tải 1 truyện. Trả rec dict. Chương đã có trong folder thì bỏ qua."""
+    """Tải 1 truyện qua extension. Chương đã có trong folder thì bỏ qua."""
     title = book["title"]
     folder = safe_name(title)
-    book_id = book["id"]
-    log(f"== {title} ({book['slug']})")
-    detail = (client.get_json(f"{API}/api/book/id/{book_id}").get("data") or {})
+    link = book["link"]
+    log(f"== {title} ({link})")
+    detail = client.detail(link)
     if not detail:
-        raise RuntimeError("empty detail")
-    toc = (client.get_json(f"{API}/api/chapter/select-list",
-                           params={"bookId": book_id}).get("data") or [])
-    toc = [c for c in toc if c.get("value")]
-    toc.sort(key=lambda c: (c.get("number")
-                            if isinstance(c.get("number"), (int, float))
-                            else 10 ** 9))
-    locked = [c for c in toc if is_locked(c.get("isLock"))]
-    skipped = [c.get("number") for c in locked]
+        raise RuntimeError("extension detail trống")
+    title = clean_title(detail.get("name")) or title
+    folder = safe_name(title)
+    toc = client.toc(link)
+    toc = [c for c in toc if (c.get("url") or c.get("link"))]
     existing = storage.existing_files(folder)
     existing_idx = set()
     for name in existing:
         m = re.match(r"(\d{4}) - .*\.txt$", name)
         if m:
             existing_idx.add(int(m.group(1)))
-    log(f"  toc {len(toc)} chương, khoá {len(locked)}, "
-        f"đã có sẵn {len(existing_idx)} file chương")
+    log(f"  toc (extension) {len(toc)} chương, đã có sẵn "
+        f"{len(existing_idx)} file chương")
 
-    labels, failed, new = [], [], 0
+    labels, skipped, failed, new = [], [], [], 0
     for idx, ch in enumerate(toc, 1):
         if stop_flag is not None and stop_flag():
             storage.flush()
             raise StopRun("stopped by user")
-        if is_locked(ch.get("isLock")):
-            continue
-        label = (ch.get("label") or f"Chương {ch.get('number') or idx}").strip()
-        labels.append(label)
+        label = (ch.get("name") or f"Chương {idx}").strip()
         if idx in existing_idx:
-            continue
-        data = (client.get_json(f"{API}/api/v2/chapters/{ch['value']}",
-                                min_gap=CHAPTER_DELAY).get("data") or {})
-        if is_locked(data.get("isLock")):
-            if ch.get("number") not in skipped:
-                skipped.append(ch.get("number"))
-            labels.pop()
-            log(f"  ch {ch.get('number')} khoá lúc tải, bỏ qua")
+            labels.append(label)
             continue
         try:
-            text = clean_text(decrypt(data.get("content")))
-        except Exception as e:
-            failed.append({"number": ch.get("number"), "error": str(e)})
-            labels.pop()
-            log(f"  ch {ch.get('number')} decrypt FAILED: {e}")
+            raw = client.chap(ch.get("url") or ch.get("link"))
+        except StopRun:
+            raise
+        except ExtensionError as e:
+            msg = str(e).lower()
+            if any(w in msg for w in LOCK_WORDS):
+                skipped.append(idx)
+                log(f"  ch {idx} khoá/VIP, bỏ qua: {e}")
+                continue
+            failed.append({"number": idx, "error": str(e)[:200]})
+            log(f"  ch {idx} extension FAILED: {e}")
             continue
+        text = clean_text(raw)
+        # Bỏ dòng tiêu đề chương lặp ở đầu (extension chap chèn <h2>).
+        lines = text.split("\n")
+        if lines and label and lines[0].strip() == label:
+            text = "\n".join(lines[1:]).strip()
         if len(text) < 30:
-            failed.append({"number": ch.get("number"),
+            if any(w in text.lower() for w in LOCK_WORDS):
+                skipped.append(idx)
+                log(f"  ch {idx} khoá/VIP (nội dung ngắn), bỏ qua")
+                continue
+            failed.append({"number": idx,
                            "error": f"content too short ({len(text)} chars)"})
-            labels.pop()
             continue
-        label = (data.get("name") or label).strip()
-        labels[-1] = label
+        labels.append(label)
         storage.write_story_file(folder, chapter_filename(idx, label), text)
         new += 1
         if new % 50 == 0:
@@ -434,7 +417,7 @@ def download_story(client, storage, book, stop_flag=None):
 
     cover_missing = "cover.png" not in existing
     if cover_missing:
-        png = fetch_cover_png(client, detail, book["slug"])
+        png = fetch_cover_png(client, detail.get("cover") or book.get("cover"))
         if png:
             storage.write_story_file(folder, "cover.png", png)
             cover_missing = False
@@ -442,9 +425,8 @@ def download_story(client, storage, book, stop_flag=None):
             log("  cover MISSING (ghi defect), vẫn ghi info+chương")
     info = {
         "title": title,
-        "author": author_of(detail),
-        "description": clean_text(detail.get("description")
-                                  or detail.get("shortDescription") or ""),
+        "author": (detail.get("author") or "").strip(),
+        "description": clean_text(detail.get("description") or ""),
         "status": "Hoàn Thành",
         "cover": "cover.png",
         "total_chapters": len(labels),
@@ -465,7 +447,7 @@ def download_story(client, storage, book, stop_flag=None):
 
 def run_books(client, storage, books, progress, progress_rel,
               max_stories=0, deadline=None, stop_flag=None):
-    """Chạy danh sách truyện, lưu progress sau mỗi truyện. Trả (ran, stopped)."""
+    """Chạy danh sách truyện, lưu progress sau mỗi truyện."""
     stories = progress.setdefault("stories", {})
     ran = 0
     for book in books:

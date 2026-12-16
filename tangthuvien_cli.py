@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CLI tool tải Tàng Thư Viện.
+"""CLI tool tải Tàng Thư Viện bằng extension vBook (Alex, ORG).
 
 Modes:
   catalog                     liệt kê truyện đã hoàn thành (đếm + tổng chương)
@@ -42,29 +42,18 @@ def main():
 
     if args.mode == "catalog":
         books = tt.fetch_catalog(client)
-        total_ch = sum(b.get("last_chapter") or 0 for b in books)
-        known = sum(1 for b in books if b.get("last_chapter"))
-        by_type = {}
-        for b in books:
-            by_type[b.get("translate_type")] = by_type.get(
-                b.get("translate_type"), 0) + 1
-        print(json.dumps({"stories": len(books), "known_chapter_counts": known,
-                          "total_last_chapter": total_ch,
-                          "by_translate_type": by_type},
+        print(json.dumps({"stories": len(books),
+                          "first": books[0]["title"] if books else None,
+                          "last": books[-1]["title"] if books else None},
                          ensure_ascii=False, indent=1))
-        shortest = sorted([b for b in books if b.get("last_chapter")],
-                          key=lambda b: b["last_chapter"])[:5]
-        for b in shortest:
-            print(f"ngắn: {b['last_chapter']} chương | {b['title']} | {b['slug']}")
         return 0
 
     if args.mode == "test-local":
         books = tt.fetch_catalog(client)
-        cand = [b for b in books if b.get("last_chapter")]
-        cand.sort(key=lambda b: b["last_chapter"])
-        book = cand[0]
-        print(f"Test truyện ngắn nhất: {book['title']} "
-              f"({book['last_chapter']} chương theo catalog)")
+        # Truyện ngắn nhất đã biết (3 chương) để test trọn vẹn qua extension.
+        test_id = "639deb2e99b2eae6b4b98427"
+        book = next((b for b in books if b["id"] == test_id), books[0])
+        print(f"Test truyện: {book['title']} ({book['link']})")
         storage = tt.LocalStorage(args.out)
         progress = {"stories": {}}
         rel = f"{tt.CATALOG_DIR}/local-test/progress.json"
