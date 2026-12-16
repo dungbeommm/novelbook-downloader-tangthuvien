@@ -22,6 +22,10 @@ on:
         description: "Ngân sách phút cho mỗi job"
         required: true
         default: "330"
+      mode:
+        description: "daxong (Hoàn thành) hoặc dangra (Đang ra)"
+        required: true
+        default: "daxong"
       max_stories:
         description: "Số truyện tối đa mỗi job (0 = không giới hạn)"
         required: true
@@ -48,7 +52,7 @@ jobs:
       matrix:
         shard: ${{ fromJSON(needs.prep.outputs.matrix) }}
     concurrency:
-      group: tangthuvien-lane-${{ matrix.shard }}-of-${{ inputs.total_lanes }}
+      group: tangthuvien-${{ inputs.mode }}-lane-${{ matrix.shard }}-of-${{ inputs.total_lanes }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
@@ -61,6 +65,7 @@ jobs:
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_HUB_DISABLE_PROGRESS_BARS: "1"
+          TTV_MODE: ${{ inputs.mode }}
         run: >
           python tangthuvien_cli.py run
           --shard ${{ matrix.shard }}/${{ inputs.total_lanes }}

@@ -38,7 +38,11 @@ def main():
     ap.add_argument("--max-minutes", type=int, default=330)
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--out", default="test-output")
+    ap.add_argument("--ttv-mode", default=os.environ.get("TTV_MODE", "daxong"),
+                    choices=["daxong", "dangra"])
     args = ap.parse_args()
+    tt.set_mode(args.ttv_mode)
+    print(f"Mode {tt.MODE}: đích {tt.PREFIX}, catalog {tt.CATALOG_DIR}", flush=True)
     client = tt.Client()
 
     if args.mode == "catalog":
@@ -92,7 +96,7 @@ def main():
     # run
     deadline = time.time() + args.max_minutes * 60
     books = tt.fetch_catalog_cached(client, storage)
-    print(f"Catalog: {len(books)} truyện đã hoàn thành", flush=True)
+    print(f"Catalog: {len(books)} truyện ({tt.MODE})", flush=True)
     if shard == 0:
         storage.write_json(f"{tt.CATALOG_DIR}/stories.json", books)
     mine = tt.lane_books(books, shard, shards)

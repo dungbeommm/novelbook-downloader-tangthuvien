@@ -41,10 +41,37 @@ from vbook_engine import ExtensionError, VBookExtension
 
 SITE = "https://tangthuvien.org"
 BUCKET = "uri410/NovelBook_TruyenCloud"
-PREFIX = "KhoTruyen/DaXong"
-CATALOG_DIR = "_catalog_tangthuvien"
 EXT_DIR = Path(__file__).resolve().parent / "ext"
-COMPLETED_INPUT = "/api/book?status=COMPLETED"
+# Mode: daxong (348 truyện COMPLETED -> KhoTruyen/DaXong) hoặc
+# dangra (6.584 truyện UPDATING -> KhoTruyen/DangRa, Young chốt 2026-12-16).
+MODES = {
+    "daxong": {"prefix": "KhoTruyen/DaXong",
+               "catalog_dir": "_catalog_tangthuvien",
+               "input": "/api/book?status=COMPLETED",
+               "status_label": "Hoàn Thành", "min_catalog": 300},
+    "dangra": {"prefix": "KhoTruyen/DangRa",
+               "catalog_dir": "_catalog_tangthuvien_dangra",
+               "input": "/api/book?status=UPDATING",
+               "status_label": "Đang Ra", "min_catalog": 6000},
+}
+MODE = "daxong"
+PREFIX = CATALOG_DIR = COMPLETED_INPUT = STATUS_LABEL = None
+MIN_CATALOG = 300
+
+
+def set_mode(mode):
+    global MODE, PREFIX, CATALOG_DIR, COMPLETED_INPUT, STATUS_LABEL, MIN_CATALOG
+    MODE = (mode or "daxong").strip().lower()
+    if MODE not in MODES:
+        raise ValueError(f"TTV_MODE không hợp lệ: {mode}")
+    cfg = MODES[MODE]
+    PREFIX, CATALOG_DIR = cfg["prefix"], cfg["catalog_dir"]
+    COMPLETED_INPUT, STATUS_LABEL = cfg["input"], cfg["status_label"]
+    MIN_CATALOG = cfg["min_catalog"]
+    return MODE
+
+
+set_mode(os.environ.get("TTV_MODE", "daxong"))
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
 CHAPTER_DELAY = 1.2  # 4 luồng/process, giảm đồng thời tránh timeout
@@ -209,9 +236,21 @@ def fetch_catalog(client):
             page = int(nxt)
         except (TypeError, ValueError):
             break
-        if page > 200:
+        if page > 1000:
             break
+    assign_unique_folders(out)
     return out
+
+
+def assign_unique_folders(books):
+    """Truyện trùng tên -> folder thêm hậu tố id ngắn, tránh trộn chương."""
+    from collections import Counter
+    counts = Counter(safe_name(b["title"]).lower() for b in books)
+    for b in books:
+        base = safe_name(b["title"])
+        if counts[base.lower()] > 1:
+            b["folder"] = safe_name(f"{base} ({str(b['id'])[:6]})")
+    return books
 
 
 def fetch_catalog_cached(client, storage):
@@ -221,7 +260,7 @@ def fetch_catalog_cached(client, storage):
         cached = storage.read_json(f"{CATALOG_DIR}/stories.json")
     except Exception:
         cached = None
-    if cached and len(cached) >= 300:
+    if cached and len(cached) >= MIN_CATALOG:
         log(f"catalog từ bucket stories.json: {len(cached)} truyện")
         return cached
     books = fetch_catalog(client)
@@ -443,7 +482,8 @@ def download_story(client, storage, book, stop_flag=None):
     if not detail:
         raise RuntimeError("extension detail trống sau 3 lần thử")
     title = clean_title(detail.get("name")) or title
-    folder = safe_name(title)
+    # Catalog DangRa gán sẵn folder duy nhất cho truyện trùng tên.
+    folder = book.get("folder") or safe_name(title)
     toc = []
     for attempt in range(3):
         try:
@@ -485,7 +525,7 @@ def download_story(client, storage, book, stop_flag=None):
         "title": title,
         "author": (detail.get("author") or "").strip(),
         "description": clean_text(detail.get("description") or ""),
-        "status": "Hoàn Thành",
+        "status": STATUS_LABEL,
         "cover": "cover.png",
         "total_chapters": len(toc_labels),
         "chapters": toc_labels,
@@ -565,7 +605,7 @@ def download_story(client, storage, book, stop_flag=None):
         "title": title,
         "author": (detail.get("author") or "").strip(),
         "description": clean_text(detail.get("description") or ""),
-        "status": "Hoàn Thành",
+        "status": STATUS_LABEL,
         "cover": "cover.png",
         "total_chapters": len(labels),
         "chapters": labels,
