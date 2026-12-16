@@ -47,11 +47,11 @@ EXT_DIR = Path(__file__).resolve().parent / "ext"
 COMPLETED_INPUT = "/api/book?status=COMPLETED"
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
-CHAPTER_DELAY = 2.0
+CHAPTER_DELAY = 1.2  # 4 luồng/process, giảm đồng thời tránh timeout
 PAGE_DELAY = 1.5
 TOTAL_LANES = 40          # 20 job GitHub Actions + 20 Space HF
 SPACE_LANE = 20           # Space 1 nhận lát 20/40; Space k nhận 19+k; Actions 0..19/40
-FLUSH_EVERY_FILES = 10    # upload chương theo đợt nhỏ, thấy tốc độ thật
+FLUSH_EVERY_FILES = 25    # upload chương theo đợt nhỏ, thấy tốc độ thật
 FLUSH_EVERY_SECONDS = 45
 
 
@@ -645,15 +645,31 @@ def run_books(client, storage, books, progress, progress_rel,
                 save_progress()
             q.task_done()
 
-    if threads == 1:
-        worker(0)
-    else:
-        pool = [threading.Thread(target=worker, args=(i,), daemon=True)
-                for i in range(threads)]
-        for t in pool:
-            t.start()
-        for t in pool:
-            t.join()
+    for pass_no in range(3):
+        if pass_no:
+            retry = [b for b in todo
+                     if (stories.get(b["slug"]) or {}).get("status")
+                     not in ("done", "partial")]
+            if not retry or state["stopped"] or (stop_flag and stop_flag()):
+                break
+            if deadline and time.time() > deadline:
+                break
+            log(f"Retry pass {pass_no + 1}: {len(retry)} truyện failed, "
+                f"nghỉ {20 * pass_no}s tránh lỗi mạng")
+            time.sleep(20 * pass_no)
+            for b in retry:
+                q.put(b)
+        if threads == 1:
+            worker(0)
+        else:
+            pool = [threading.Thread(target=worker, args=(i,), daemon=True)
+                    for i in range(threads)]
+            for t in pool:
+                t.start()
+            for t in pool:
+                t.join()
+        if state["stopped"]:
+            break
     try:
         storage.flush()
     except Exception as e:

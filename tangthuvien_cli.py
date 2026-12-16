@@ -36,7 +36,7 @@ def main():
     ap.add_argument("--shard", default="0/1")
     ap.add_argument("--max-stories", type=int, default=0)
     ap.add_argument("--max-minutes", type=int, default=330)
-    ap.add_argument("--threads", type=int, default=8)
+    ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--out", default="test-output")
     args = ap.parse_args()
     client = tt.Client()
