@@ -7,9 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       shards:
-        description: "Số job chạy song song (shards)"
+        description: "Số job Actions chạy song song (tối đa 20)"
         required: true
-        default: "4"
+        default: "20"
+      total_lanes:
+        description: "Tổng số luồng gồm Space HF (Actions 0..19, Space 20)"
+        required: true
+        default: "21"
       max_minutes:
         description: "Ngân sách phút cho mỗi job"
         required: true
@@ -40,7 +44,7 @@ jobs:
       matrix:
         shard: ${{ fromJSON(needs.prep.outputs.matrix) }}
     concurrency:
-      group: tangthuvien-shard-${{ matrix.shard }}-of-${{ inputs.shards }}
+      group: tangthuvien-lane-${{ matrix.shard }}-of-${{ inputs.total_lanes }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
@@ -55,6 +59,6 @@ jobs:
           HF_HUB_DISABLE_PROGRESS_BARS: "1"
         run: >
           python tangthuvien_cli.py run
-          --shard ${{ matrix.shard }}/${{ inputs.shards }}
+          --shard ${{ matrix.shard }}/${{ inputs.total_lanes }}
           --max-minutes ${{ inputs.max_minutes }}
           --max-stories ${{ inputs.max_stories }}

@@ -94,11 +94,11 @@ def main():
     print(f"Catalog: {len(books)} truyện đã hoàn thành", flush=True)
     if shard == 0:
         storage.write_json(f"{tt.CATALOG_DIR}/stories.json", books)
-    mine = [b for i, b in enumerate(books) if i % shards == shard]
+    mine = tt.lane_books(books, shard, shards)
     progress = storage.read_json(progress_rel) or {"stories": {}}
     done = sum(1 for r in progress["stories"].values()
                if r.get("status") in ("done", "partial"))
-    print(f"Shard {shard}/{shards}: của tôi {len(mine)} truyện, "
+    print(f"Luồng {shard}/{shards} (1 luồng 1 truyện): của tôi {len(mine)} truyện, "
           f"đã xong {done}", flush=True)
     ran, stopped = tt.run_books(client, storage, mine, progress, progress_rel,
                                 max_stories=args.max_stories,

@@ -46,6 +46,10 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
 CHAPTER_DELAY = 2.0
 PAGE_DELAY = 1.5
+TOTAL_LANES = 21          # 20 job GitHub Actions + 1 Space HF
+SPACE_LANE = 20           # Space nhận lát 20/21, Actions 0..19/21
+FLUSH_EVERY_FILES = 10    # upload chương theo đợt nhỏ, thấy tốc độ thật
+FLUSH_EVERY_SECONDS = 45
 
 
 class StopRun(Exception):
@@ -175,6 +179,13 @@ def fetch_catalog(client):
     return out
 
 
+def lane_books(books, lane, lanes=TOTAL_LANES):
+    """1 luồng 1 truyện: lát lane/lanes, các lát rời nhau, phủ toàn catalog."""
+    if not 0 <= lane < lanes:
+        raise ValueError(f"lane {lane} ngoài 0..{lanes - 1}")
+    return [b for i, b in enumerate(books) if i % lanes == lane]
+
+
 def clean_text(text):
     text = str(text or "")
     if "<" in text and ">" in text:
@@ -281,6 +292,7 @@ class BucketStorage:
         self.staging.mkdir(parents=True, exist_ok=True)
         self._pending = []
         self._existing_cache = {}
+        self._last_flush = time.time()
 
     def existing_files(self, folder):
         if folder not in self._existing_cache:
@@ -310,7 +322,8 @@ class BucketStorage:
     def write_story_file(self, folder, name, data):
         self._stage(f"{PREFIX}/{folder}/{name}", data)
         self._existing_cache.setdefault(folder, set()).add(name)
-        if len(self._pending) >= 50:
+        if (len(self._pending) >= FLUSH_EVERY_FILES
+                or time.time() - self._last_flush >= FLUSH_EVERY_SECONDS):
             self.flush()
 
     def read_json(self, rel):
@@ -332,6 +345,7 @@ class BucketStorage:
         from huggingface_hub import batch_bucket_files
         adds, self._pending = self._pending, []
         batch_bucket_files(BUCKET, add=adds, token=self.token)
+        self._last_flush = time.time()
         log(f"  flushed {len(adds)} files -> bucket")
 
 
@@ -359,6 +373,29 @@ def download_story(client, storage, book, stop_flag=None):
             existing_idx.add(int(m.group(1)))
     log(f"  toc (extension) {len(toc)} chương, đã có sẵn "
         f"{len(existing_idx)} file chương")
+
+    # 1 luồng 1 truyện + thấy ngay trên bucket: ghi info.json + cover.png
+    # ngay khi bắt đầu truyện (info cuối truyện ghi đè bản chuẩn), flush luôn.
+    toc_labels = [(c.get("name") or f"Chương {i}").strip()
+                  for i, c in enumerate(toc, 1)]
+    cover_missing = "cover.png" not in existing
+    if cover_missing:
+        png = fetch_cover_png(client, detail.get("cover") or book.get("cover"))
+        if png:
+            storage.write_story_file(folder, "cover.png", png)
+            cover_missing = False
+        else:
+            log("  cover MISSING (ghi defect), vẫn ghi info+chương")
+    storage.write_story_file(folder, "info.json", json.dumps({
+        "title": title,
+        "author": (detail.get("author") or "").strip(),
+        "description": clean_text(detail.get("description") or ""),
+        "status": "Hoàn Thành",
+        "cover": "cover.png",
+        "total_chapters": len(toc_labels),
+        "chapters": toc_labels,
+    }, ensure_ascii=False, indent=2))
+    storage.flush()
 
     labels, skipped, failed, new = [], [], [], 0
     for idx, ch in enumerate(toc, 1):
@@ -398,7 +435,7 @@ def download_story(client, storage, book, stop_flag=None):
         labels.append(label)
         storage.write_story_file(folder, chapter_filename(idx, label), text)
         new += 1
-        if new % 50 == 0:
+        if new % 10 == 0:
             log(f"  ...+{new} chương mới")
 
     if failed:
@@ -415,14 +452,6 @@ def download_story(client, storage, book, stop_flag=None):
                 "error": "không có chương free (khoá hết hoặc toc trống)",
                 "updated_at": datetime.now(timezone.utc).isoformat()}
 
-    cover_missing = "cover.png" not in existing
-    if cover_missing:
-        png = fetch_cover_png(client, detail.get("cover") or book.get("cover"))
-        if png:
-            storage.write_story_file(folder, "cover.png", png)
-            cover_missing = False
-        else:
-            log("  cover MISSING (ghi defect), vẫn ghi info+chương")
     info = {
         "title": title,
         "author": (detail.get("author") or "").strip(),
