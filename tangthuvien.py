@@ -555,7 +555,7 @@ def download_story(client, storage, book, stop_flag=None):
                 chap_err = e
                 if any(w in str(e).lower() for w in LOCK_WORDS):
                     break
-                if "trống" in str(e).lower():
+                if "trống" in str(e).lower() or "không tải được chương" in str(e).lower():
                     break  # chương trống thật: 2 lần thử là đủ, tránh ì ạch
                 log(f"  ch {idx} lỗi tạm lần {attempt + 1}: {e}")
                 time.sleep(5 * (attempt + 1) + random.uniform(0, 3))
@@ -563,7 +563,7 @@ def download_story(client, storage, book, stop_flag=None):
             if isinstance(chap_err, StopRun):
                 raise chap_err
             msg = str(chap_err).lower()
-            if "trống" in msg:
+            if "trống" in msg or "không tải được chương" in msg:
                 skipped.append(idx)
                 log(f"  ch {idx} nội dung trống phía web, bỏ qua ghi skipped")
                 continue
