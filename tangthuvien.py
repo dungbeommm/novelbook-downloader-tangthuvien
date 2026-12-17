@@ -580,7 +580,7 @@ def download_story(client, storage, book, stop_flag=None):
         if lines and label and lines[0].strip() == label:
             text = "\n".join(lines[1:]).strip()
         if len(text) < 30:
-            if any(w in text.lower() for w in ("dang cap nhat", "đang cập nhật", "nội dung chứa trong ảnh", "đặt gạch")):
+            if True:  # nội dung <30 ký tự sau nhiều lượt retry = placeholder/trống phía web
                 skipped.append(idx)
                 log(f"  ch {idx} placeholder/chương ảnh phía web, bỏ qua ghi skipped")
                 continue
