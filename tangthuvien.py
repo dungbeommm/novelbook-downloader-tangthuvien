@@ -555,7 +555,7 @@ def download_story(client, storage, book, stop_flag=None):
                 chap_err = e
                 if any(w in str(e).lower() for w in LOCK_WORDS):
                     break
-                if "trống" in str(e).lower() and attempt >= 1:
+                if "trống" in str(e).lower():
                     break  # chương trống thật: 2 lần thử là đủ, tránh ì ạch
                 log(f"  ch {idx} lỗi tạm lần {attempt + 1}: {e}")
                 time.sleep(5 * (attempt + 1) + random.uniform(0, 3))
@@ -563,6 +563,10 @@ def download_story(client, storage, book, stop_flag=None):
             if isinstance(chap_err, StopRun):
                 raise chap_err
             msg = str(chap_err).lower()
+            if "trống" in msg:
+                skipped.append(idx)
+                log(f"  ch {idx} nội dung trống phía web, bỏ qua ghi skipped")
+                continue
             if any(w in msg for w in LOCK_WORDS):
                 skipped.append(idx)
                 log(f"  ch {idx} khoá/VIP, bỏ qua: {chap_err}")
@@ -576,6 +580,10 @@ def download_story(client, storage, book, stop_flag=None):
         if lines and label and lines[0].strip() == label:
             text = "\n".join(lines[1:]).strip()
         if len(text) < 30:
+            if any(w in text.lower() for w in ("dang cap nhat", "đang cập nhật", "nội dung chứa trong ảnh", "đặt gạch")):
+                skipped.append(idx)
+                log(f"  ch {idx} placeholder/chương ảnh phía web, bỏ qua ghi skipped")
+                continue
             if any(w in text.lower() for w in LOCK_WORDS):
                 skipped.append(idx)
                 log(f"  ch {idx} khoá/VIP (nội dung ngắn), bỏ qua")
