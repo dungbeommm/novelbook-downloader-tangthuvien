@@ -555,6 +555,8 @@ def download_story(client, storage, book, stop_flag=None):
                 chap_err = e
                 if any(w in str(e).lower() for w in LOCK_WORDS):
                     break
+                if "trống" in str(e).lower() and attempt >= 1:
+                    break  # chương trống thật: 2 lần thử là đủ, tránh ì ạch
                 log(f"  ch {idx} lỗi tạm lần {attempt + 1}: {e}")
                 time.sleep(5 * (attempt + 1) + random.uniform(0, 3))
         if chap_err is not None:
