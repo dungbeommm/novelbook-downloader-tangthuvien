@@ -863,15 +863,21 @@ def reconcile_folders(state, folders_by_mode, report):
     thêm entry; folder biến mất -> gone (không tự tải lại, tránh khôi
     phục truyện Young đã xoá tay); mode đổi -> cập nhật mode."""
     stories = state["stories"]
-    present = {}
+    # Đối chiếu theo TÊN FOLDER chính xác (folder trùng tên có hậu tố
+    # id ngắn, norm_key(folder) khác key truyện).
+    present_by_folder = {}
+    present_by_key = {}
     for mode, folders in folders_by_mode.items():
         for folder in folders:
-            present.setdefault(norm_key(folder), []).append((mode, folder))
+            present_by_folder.setdefault(folder, []).append(mode)
+            present_by_key.setdefault(norm_key(folder), []).append(
+                (mode, folder))
     for key, entry in stories.items():
         if entry.get("banned") or not entry.get("folder"):
             continue
-        places = present.get(key) or []
-        mine = [p for p in places if p[1] == entry["folder"]]
+        places = present_by_key.get(key) or []
+        mine = [(m, entry["folder"]) for m in
+                present_by_folder.get(entry["folder"]) or []]
         if not mine:
             if not entry.get("gone"):
                 entry["gone"] = True
@@ -1143,7 +1149,7 @@ def build_queue(state, catalog_by_key, scanned_sources, report):
             kind_rank = 2
         if task["kind"] == "new":
             kind_rank = 2
-        return (0 if task["pending"] else 1, kind_rank,
+        return (kind_rank, 0 if task["pending"] else 1,
                 -(task["delta"] or 0) if task["kind"] in
                 ("transition", "update") else (task["delta"] or 10 ** 9),
                 entry.get("last_toc_check") or "")
@@ -1792,7 +1798,8 @@ def main():
                 log(f"lưu state định kỳ lỗi: {e}")
     report["processed"] = processed
     report["deferred"] = len(deferred_keys)
-    state["pending"] = deferred_keys[:5000]
+    if not args.dry_run:
+        state["pending"] = deferred_keys[:5000]
     _finish(bucket, state, report, started, save_state_flag=True)
     return 0
 

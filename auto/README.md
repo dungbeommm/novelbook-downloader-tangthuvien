@@ -91,6 +91,7 @@ Tab **Actions → Auto Update → Run workflow**, chọn:
 - `dry_run=true`: chỉ quét catalog + lập kế hoạch (ghi state/báo cáo,
   không tải/xoá/chuyển truyện) để kiểm tra trước.
 - `sources`: giới hạn nguồn quét, ví dụ chỉ `mtc,truyencv`.
+- `rebuild_state=true`: dựng lại state từ listing folder + progress cũ (bảo trì, dùng khi state lệch folder thật).
 
 Chạy local (cần token ghi bucket):
 
