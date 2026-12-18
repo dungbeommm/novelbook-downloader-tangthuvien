@@ -1,0 +1,90 @@
+name: Download 3 Kho
+
+# Chạy tay: tải 3 kho MTC + AppTruyenPro + TruyệnCV.io (plan 29.189
+# truyện, Young chốt 2026-12-18) vào bucket HF
+# uri410/NovelBook_TruyenCloud (KhoTruyen/DaXong|DangRa/...).
+# Lát 0..19/40 ở Actions, 20..39/40 ở 20 HF Space. Progress giữ trong
+# bucket _catalog_3kho/, dispatch lại là resume, không tải trùng.
+# mode=test-upload: tải trọn 1 truyện MTC lên bucket để verify cấu trúc.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "run hoặc test-upload"
+        required: true
+        default: "run"
+      shards:
+        description: "Số job Actions chạy song song (tối đa 20)"
+        required: true
+        default: "20"
+      total_lanes:
+        description: "Tổng số lát gồm 20 Space HF (Actions 0..19, Space 20..39)"
+        required: true
+        default: "40"
+      threads:
+        description: "Số luồng truyện song song mỗi job"
+        required: true
+        default: "6"
+      max_minutes:
+        description: "Ngân sách phút cho mỗi job"
+        required: true
+        default: "330"
+      max_stories:
+        description: "Số truyện tối đa mỗi job (0 = không giới hạn)"
+        required: true
+        default: "0"
+      test_source:
+        description: "Nguồn truyện test-upload"
+        required: true
+        default: "mtc"
+      test_id:
+        description: "ID truyện test-upload"
+        required: false
+        default: ""
+
+jobs:
+  prep:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: m
+        env:
+          SHARDS: ${{ inputs.shards }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          python3 -c "import json,os; n=1 if os.environ['MODE']=='test-upload' else max(1,int(os.environ['SHARDS'])); open(os.environ['GITHUB_OUTPUT'],'a').write('matrix='+json.dumps(list(range(n)))+'\n')"
+
+  download:
+    needs: prep
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.prep.outputs.matrix) }}
+    concurrency:
+      group: download3kho-${{ inputs.mode }}-lane-${{ matrix.shard }}-of-${{ inputs.total_lanes }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r download3kho/requirements.txt
+      - name: Download shard ${{ matrix.shard }}
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_HUB_DISABLE_PROGRESS_BARS: "1"
+        run: |
+          if [ "${{ inputs.mode }}" = "test-upload" ]; then
+            python download3kho/download3kho_cli.py test-upload \
+              --source "${{ inputs.test_source }}" --id "${{ inputs.test_id }}"
+          else
+            python download3kho/download3kho_cli.py run \
+              --shard ${{ matrix.shard }}/${{ inputs.total_lanes }} \
+              --max-minutes ${{ inputs.max_minutes }} \
+              --max-stories ${{ inputs.max_stories }} \
+              --threads ${{ inputs.threads }}
+          fi
