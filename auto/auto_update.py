@@ -1075,6 +1075,21 @@ def build_queue(state, catalog_by_key, scanned_sources, report):
             if chosen.get("modified"):
                 entry["modified"] = chosen["modified"]
     report["queue_stats"] = dict(stats)
+    samples = {}
+    for task in tasks:
+        bucket_samples = samples.setdefault(task["kind"], [])
+        if len(bucket_samples) < 100:
+            e = stories.get(task["key"]) or {}
+            bucket_samples.append({
+                "key": task["key"], "title": task["chosen"]["title"],
+                "source": task["chosen"]["source"],
+                "catalog_chapters": candidate_chapters(
+                    task["candidates"], task["chosen"]),
+                "chapters_have": e.get("chapters_have"),
+                "delta": task["delta"], "status": task["status"],
+                "mode": e.get("mode"),
+                "sources": [c["source"] for c in task["candidates"]]})
+    report["queue_samples"] = samples
 
     def sort_key(task):
         entry = stories.get(task["key"]) or {}
@@ -1654,6 +1669,16 @@ def main():
         _finish(bucket, state, report, started, save_state_flag=True)
         return 1
     catalog_by_key = group_catalog(catalog)
+    try:
+        snapshot = gzip.compress(json.dumps(
+            {s: entries for s, entries in catalog.items()},
+            ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
+            compresslevel=6)
+        bucket.write_bytes_now("_catalog_auto/catalog-latest.json.gz",
+                               snapshot)
+        log(f"đã lưu catalog snapshot {len(snapshot) / 1e6:.2f}MB gz")
+    except Exception as e:
+        log(f"lưu catalog snapshot lỗi (bỏ qua): {e}")
     log(f"catalog gộp: {len(catalog_by_key)} key duy nhất từ "
         f"{sum(len(v) for v in catalog.values())} entry "
         f"({report['catalog']}), lỗi nguồn: {list(source_errors)}")
