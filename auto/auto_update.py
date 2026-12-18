@@ -991,13 +991,17 @@ def candidate_status(candidates, chosen):
 
 
 def candidate_chapters(candidates, chosen):
-    """Số chương nguồn biết được: của ứng viên đã chọn, hoặc mượn của
-    nguồn khác cùng key (TTV không có số, ATP cùng backend có số)."""
+    """Số chương của ứng viên đã chọn. Chỉ mượn số của AppTruyenPro
+    khi nguồn chọn là Tàng Thư Viện (cùng backend, cùng đánh số);
+    KHÔNG mượn số MTC/TCV vì bản convert/khác nguồn lệch số chương
+    rất lớn so với bản dịch đã tải."""
     if chosen and chosen.get("chapters") is not None:
         return chosen["chapters"]
-    known = [c["chapters"] for c in candidates
-             if c.get("chapters") is not None]
-    return max(known) if known else None
+    if chosen and chosen["source"] == "tangthuvien":
+        for c in candidates:
+            if c["source"] == "apptruyenpro":
+                return c.get("chapters")
+    return None
 
 
 def build_queue(state, catalog_by_key, scanned_sources, report):
@@ -1031,8 +1035,26 @@ def build_queue(state, catalog_by_key, scanned_sources, report):
             continue
         mode = entry.get("mode")
         have = entry.get("chapters_have")
-        delta = (chapters - have) if (chapters is not None
-                                      and have is not None) else None
+        # Baseline số chương catalog: PROCESS của MTC là số thứ tự
+        # chương mới nhất, lệch hệ thống so với toc count (cả hai
+        # chiều), nên chỉ so catalog với baseline catalog lần trước.
+        # Lần đầu chưa có baseline: nguồn dịch (ATP/TTV) so với
+        # chapters_have đáng tin; MTC chỉ queue khi chênh lệch rất
+        # lớn (nghi partial thật), còn lại seed baseline = catalog.
+        baseline = entry.get("catalog_baseline")
+        if baseline is not None and chapters is not None:
+            delta = chapters - baseline
+        elif chapters is not None and have is not None:
+            raw_delta = chapters - have
+            if chosen["source"] == "mtc" and raw_delta <= max(
+                    50, have * 0.2):
+                entry["catalog_baseline"] = chapters
+                stats["baseline_seeded"] += 1
+                delta = 0
+            else:
+                delta = raw_delta
+        else:
+            delta = None
         modified_changed = (
             chosen.get("modified") and entry.get("modified")
             and chosen["modified"] != entry["modified"])
@@ -1072,6 +1094,8 @@ def build_queue(state, catalog_by_key, scanned_sources, report):
         else:
             stats["up_to_date"] += 1
             entry["last_checked"] = now_iso()
+            if chapters is not None:
+                entry["catalog_baseline"] = chapters
             if chosen.get("modified"):
                 entry["modified"] = chosen["modified"]
     report["queue_stats"] = dict(stats)
@@ -1302,6 +1326,12 @@ CHAPTER_THREADS = {"mtc": 6, "apptruyenpro": 2, "truyencv": 1,
                    "tangthuvien": 4}
 
 
+def _set_baseline(entry, task, cand):
+    chapters = candidate_chapters(task["candidates"], cand)
+    if chapters is not None:
+        entry["catalog_baseline"] = chapters
+
+
 def process_task(bucket, state, task, budget, deadline, report,
                  dry_run=False):
     """budget: dict {stories_left, chapters_left} sửa tại chỗ.
@@ -1456,6 +1486,7 @@ def _process_with_candidate(bucket, state, task, entry, cand, budget,
     if task["kind"] == "toc_check" and not todo_idx:
         if entry is not None:
             entry["chapters_have"] = len(toc)
+            _set_baseline(entry, task, cand)
             entry["last_checked"] = now_iso()
             if cand.get("modified"):
                 entry["modified"] = cand["modified"]
@@ -1568,6 +1599,7 @@ def _process_with_candidate(bucket, state, task, entry, cand, budget,
                  last_toc_check=now_iso())
     if cand.get("modified"):
         entry["modified"] = cand["modified"]
+    _set_baseline(entry, task, cand)
     record = {"key": key, "title": detail["title"],
               "source": cand["source"], "folder": folder, "mode": mode,
               "toc": len(toc), "new_chapters": new_chapters,
