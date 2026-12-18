@@ -29,6 +29,7 @@ import random
 import re
 import threading
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -645,7 +646,11 @@ class BucketStorage:
         return set(self._existing_cache[key])
 
     def _stage(self, remote, data):
-        local = self.staging / remote
+        # File stage duy nhất cho mỗi lần ghi: remote lặp lại (progress,
+        # info.json) từ nhiều luồng không được dùng chung 1 đường dẫn local,
+        # vì flush xoá file sau upload -> lần flush sau dính
+        # FileNotFoundError và đầu độc cả lô (failed hàng loạt 18/12).
+        local = self.staging / "_files" / uuid.uuid4().hex
         local.parent.mkdir(parents=True, exist_ok=True)
         if isinstance(data, str):
             local.write_text(data, encoding="utf-8")
@@ -702,6 +707,16 @@ class BucketStorage:
                     seen.add(remote)
                     adds.append((local, remote))
             adds.reverse()
+            # File stage mất tích không được đầu độc cả lô: bỏ riêng file
+            # đó (ghi log rõ), phần còn lại vẫn upload.
+            present = [(local, remote) for local, remote in adds
+                       if os.path.exists(local)]
+            if len(present) != len(adds):
+                log(f"  flush: bỏ {len(adds) - len(present)} file stage "
+                    f"mất tích: {[r for l, r in adds if not os.path.exists(l)][:5]}")
+                adds = present
+                if not adds:
+                    return
             from huggingface_hub import batch_bucket_files
             for attempt in range(3):
                 try:
