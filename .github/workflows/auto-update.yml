@@ -1,0 +1,67 @@
+name: Auto Update
+
+# Tool AUTO cập nhật kho truyện (Young chốt 2026-12-18): quét catalog
+# Tàng Thư Viện + MTC + AppTruyenPro + TruyệnCV.io mỗi 6 giờ, tải truyện
+# mới / chương mới vào bucket HF uri410/NovelBook_TruyenCloud
+# (KhoTruyen/DaXong|DangRa), chuyển DangRa<->DaXong theo trạng thái
+# nguồn, xoá + banned truyện có chương khoá/VIP/coin (không bypass).
+# State + báo cáo nằm trong bucket _catalog_auto/. Chi tiết: auto/README.md
+on:
+  schedule:
+    # Mỗi 6 giờ (UTC): 00:17, 06:17, 12:17, 18:17 UTC
+    # = 07:17, 13:17, 19:17, 01:17 giờ Việt Nam.
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      max_stories:
+        description: "Số truyện xử lý tối đa mỗi lượt"
+        required: true
+        default: "200"
+      max_chapters:
+        description: "Số chương tải tối đa mỗi lượt"
+        required: true
+        default: "20000"
+      max_minutes:
+        description: "Ngân sách phút mỗi lượt (gồm quét catalog)"
+        required: true
+        default: "300"
+      dry_run:
+        description: "true = chỉ quét + lập kế hoạch, không tải/xoá/chuyển"
+        required: true
+        default: "false"
+        type: choice
+        options: ["false", "true"]
+      sources:
+        description: "Nguồn quét, cách nhau dấu phẩy (mtc,apptruyenpro,truyencv,tangthuvien)"
+        required: true
+        default: "mtc,apptruyenpro,truyencv,tangthuvien"
+
+# Không chạy chồng lượt: lượt sau xếp hàng chờ lượt trước.
+concurrency:
+  group: auto-update
+  cancel-in-progress: false
+
+jobs:
+  auto-update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r auto/requirements.txt
+      - name: Auto update
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_HUB_DISABLE_PROGRESS_BARS: "1"
+          MAX_STORIES: ${{ inputs.max_stories || '200' }}
+          MAX_CHAPTERS: ${{ inputs.max_chapters || '20000' }}
+          MAX_MINUTES: ${{ inputs.max_minutes || '300' }}
+          DRY_RUN: ${{ inputs.dry_run || 'false' }}
+          SOURCES: ${{ inputs.sources || 'mtc,apptruyenpro,truyencv,tangthuvien' }}
+        run: |
+          ARGS="--max-stories $MAX_STORIES --max-chapters $MAX_CHAPTERS --max-minutes $MAX_MINUTES --sources $SOURCES"
+          if [ "$DRY_RUN" = "true" ]; then ARGS="$ARGS --dry-run"; fi
+          python auto/auto_update.py $ARGS

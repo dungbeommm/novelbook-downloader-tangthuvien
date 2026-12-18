@@ -1,47 +1,24 @@
-# Tool tải Tàng Thư Viện
+# NovelBook Downloader — Tool AUTO cập nhật kho truyện
 
-Tải **toàn bộ truyện đã hoàn thành** của [tangthuvien.org](https://tangthuvien.org)
-bằng **extension vBook "Tàng Thư Viện (ORG)" của Alex v1** chạy qua
-vBook engine (QuickJS + libvbcrypto) đóng gói trong repo (`ext/`,
-`vbook_engine.py`, `assets/`). Catalog/detail/toc/chap đều qua extension;
-bản ivanzzz dùng WebView Android nên không chạy trên Linux.
-vào bucket Hugging Face `uri410/NovelBook_TruyenCloud`:
+Repo này chứa **tool AUTO cập nhật kho truyện** chạy trên GitHub Actions
+mỗi 6 giờ: quét catalog Tàng Thư Viện + MTC + AppTruyenPro + TruyệnCV.io,
+tải truyện mới/chương mới vào bucket Hugging Face
+`uri410/NovelBook_TruyenCloud` (`KhoTruyen/DaXong|DangRa`), chuyển folder
+theo trạng thái Hoàn Thành/Đang Ra, và xoá + banned truyện có chương
+khoá/VIP/coin (không bypass).
 
-```
-KhoTruyen/DaXong/<tên truyện>/info.json
-KhoTruyen/DaXong/<tên truyện>/cover.png
-KhoTruyen/DaXong/<tên truyện>/0001 - <tên chương>.txt
-...
-```
+- Workflow: `.github/workflows/auto-update.yml` (cron `17 */6 * * *` UTC
+  + chạy tay với giới hạn `max_stories/max_chapters/max_minutes`,
+  `dry_run`, `sources`).
+- Code: `auto/auto_update.py`; adapter Tàng Thư Viện
+  (`tangthuvien.py`, `vbook_engine.py`, `ext/`, `assets/`) và adapter
+  MTC/AppTruyenPro/TruyệnCV.io (`download3kho/download3kho.py`) được giữ
+  lại cho tool AUTO.
+- Secret cần có: `HF_TOKEN` (quyền ghi bucket), đã có sẵn.
+- State + báo cáo mỗi lượt nằm trong bucket tại `_catalog_auto/`.
 
-`info.json`: `title, author, description, status="Hoàn Thành", cover,
-total_chapters, chapters[]`. File chương là nội dung thuần, không header.
-Chương khoá/VIP bị bỏ qua và ghi `skipped`, không bypass. Gặp HTTP 429/403
-tool dừng và lưu progress, chạy lại là resume. Chương đã có trong folder
-truyện luôn bị bỏ qua nên GitHub Actions và HF Space không tải trùng nhau.
+Chi tiết mục đích, lịch, quy tắc, cách chạy tay/tắt schedule:
+**[auto/README.md](auto/README.md)**.
 
-## Chạy trên GitHub Actions
-
-1. Thêm secret **`HF_TOKEN`** (token Hugging Face có quyền ghi bucket
-   `uri410/NovelBook_TruyenCloud`): repo → **Settings → Secrets and
-   variables → Actions → New repository secret**.
-2. Tab **Actions → Download TangThuVien → Run workflow**, chọn:
-   - `shards`: số job song song (mặc định 4)
-   - `max_minutes`: ngân sách phút mỗi job (mặc định 330)
-   - `max_stories`: số truyện tối đa mỗi job (0 = không giới hạn)
-3. Hết giờ/chưa xong thì bấm **Run workflow** lại, tool tự resume từ
-   progress `_catalog_tangthuvien/actions/progress-shard<K>of<N>.json`
-   trong bucket.
-
-## Chạy local
-
-```bash
-pip install -r requirements.txt
-python tangthuvien_cli.py catalog        # đếm truyện đã hoàn thành
-python tangthuvien_cli.py test-local     # tải thử truyện ngắn nhất ra test-output/
-HF_TOKEN=... python tangthuvien_cli.py run --shard 0/4 --max-stories 1
-HF_TOKEN=... python tangthuvien_cli.py status --shard 0/4
-```
-
-HF Space private `uri410/NovelBook-TangThuVien` chạy cùng core này, gắn
-bucket tại `/data`, progress riêng `_catalog_tangthuvien/space/progress.json`.
+Workflow tải hàng loạt cũ (`download-tangthuvien.yml`,
+`download-3kho.yml`) đã bị xoá ngày 2026-12-18 khi chuyển sang tool AUTO.
