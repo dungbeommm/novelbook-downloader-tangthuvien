@@ -1042,8 +1042,9 @@ def build_queue(state, catalog_by_key, scanned_sources, report):
             stats["all_sources_banned"] += 1
             continue
         status = candidate_status(candidates, chosen)
-        chapters = candidate_chapters(candidates, chosen,
-                                      entry.get("chapters_have"))
+        chapters = candidate_chapters(
+            candidates, chosen,
+            entry.get("chapters_have") if entry else None)
         if entry is None or not entry.get("folder"):
             tasks.append({"key": key, "kind": "new",
                           "candidates": candidates, "chosen": chosen,
