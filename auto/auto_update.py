@@ -760,6 +760,19 @@ def bootstrap_from_progress(bucket, folders_by_mode):
             source_id = rec.get("id") or rec.get("slug") or rec_key
             modes = folder_mode.get(folder) or []
             locked = rec.get("skipped_locked") or []
+            # Mode của record progress: prefix 3kho hoặc thư mục catalog
+            # TTV. Record của phiên bản khác mode với folder thật thì
+            # bỏ qua (tránh gán số chương/source_id của bản đã bị xoá
+            # cho folder bản còn lại, vd Vạn Tộc Chi Kiếp).
+            rec_mode = None
+            if rec.get("prefix"):
+                rec_mode = rec["prefix"].split("/")[-1]
+            elif "_catalog_tangthuvien_dangra" in rel:
+                rec_mode = "DangRa"
+            elif "_catalog_tangthuvien" in rel:
+                rec_mode = "DaXong"
+            if modes and rec_mode and rec_mode not in modes:
+                continue
             if not modes:
                 # Folder không còn: nếu từng có chương khoá -> đã bị xoá
                 # theo quy tắc VIP, banned để không tải lại.
@@ -946,22 +959,19 @@ def resolve_unknown_chapters(bucket, state, catalog_by_key, cap, report):
 # Chọn ứng viên + hàng đợi xử lý
 # ---------------------------------------------------------------------------
 def group_catalog(catalog):
-    """key -> [entry...] đã sắp xếp ưu tiên nguồn dịch trước, nhiều
-    chương trước. Trong cùng nguồn trùng key chỉ giữ bản nhiều chương."""
-    by_key = defaultdict(dict)
+    """key -> [entry...] giữ MỌI phiên bản cùng tên (một nguồn có thể
+    có bản dịch hoàn thành + bản đang ra khác source_id), sắp xếp ưu
+    tiên nguồn dịch trước, nhiều chương trước."""
+    by_key = defaultdict(list)
     for source, entries in catalog.items():
         for e in entries:
             key = norm_key(e["title"])
-            if not key:
-                continue
-            old = by_key[key].get(source)
-            if old is None or (e.get("chapters") or 0) > (
-                    old.get("chapters") or 0):
-                by_key[key][source] = e
-    return {key: sorted(per_source.values(),
+            if key:
+                by_key[key].append(e)
+    return {key: sorted(cands,
                          key=lambda e: (SOURCE_PRIORITY[e["source"]],
                                         -(e.get("chapters") or 0)))
-            for key, per_source in by_key.items()}
+            for key, cands in by_key.items()}
 
 
 def pick_candidate(entry, candidates):
@@ -973,24 +983,26 @@ def pick_candidate(entry, candidates):
     if not usable:
         return None
     if entry and entry.get("source"):
+        # Đúng phiên bản đã tải (source + source_id) trước tiên: cùng
+        # tên có thể có bản dịch hoàn thành và bản đang ra khác nhau,
+        # không lấy trạng thái/số chương của phiên bản khác.
+        for c in usable:
+            if c["source"] == entry["source"] and str(
+                    c.get("source_id")) == str(entry.get("source_id")):
+                return c
         for c in usable:
             if c["source"] == entry["source"]:
-                # Cùng nguồn nhưng khác source_id (truyện đăng lại):
-                # vẫn nhận nếu id cũ không còn; ghi nhận khi xử lý.
                 return c
     return usable[0]
 
 
 def candidate_status(candidates, chosen):
-    if chosen and chosen.get("status"):
-        return chosen["status"]
-    for c in candidates:
-        if c.get("status"):
-            return c["status"]
-    return None
+    """Chỉ trạng thái của phiên bản đã chọn; phiên bản khác cùng tên
+    hoàn thành không làm truyện đang ra bị chuyển DaXong."""
+    return chosen.get("status") if chosen else None
 
 
-def candidate_chapters(candidates, chosen):
+def candidate_chapters(candidates, chosen, have=None):
     """Số chương của ứng viên đã chọn. Chỉ mượn số của AppTruyenPro
     khi nguồn chọn là Tàng Thư Viện (cùng backend, cùng đánh số);
     KHÔNG mượn số MTC/TCV vì bản convert/khác nguồn lệch số chương
@@ -998,9 +1010,14 @@ def candidate_chapters(candidates, chosen):
     if chosen and chosen.get("chapters") is not None:
         return chosen["chapters"]
     if chosen and chosen["source"] == "tangthuvien":
-        for c in candidates:
-            if c["source"] == "apptruyenpro":
-                return c.get("chapters")
+        atp = [c["chapters"] for c in candidates
+               if c["source"] == "apptruyenpro"
+               and c.get("chapters") is not None]
+        if atp:
+            # Nhiều phiên bản ATP cùng tên: lấy số gần chapters_have
+            # nhất (đúng phiên bản đã tải), chưa biết thì lấy lớn nhất.
+            return (min(atp, key=lambda n: abs(n - have))
+                    if have is not None else max(atp))
     return None
 
 
@@ -1025,7 +1042,8 @@ def build_queue(state, catalog_by_key, scanned_sources, report):
             stats["all_sources_banned"] += 1
             continue
         status = candidate_status(candidates, chosen)
-        chapters = candidate_chapters(candidates, chosen)
+        chapters = candidate_chapters(candidates, chosen,
+                                      entry.get("chapters_have"))
         if entry is None or not entry.get("folder"):
             tasks.append({"key": key, "kind": "new",
                           "candidates": candidates, "chosen": chosen,
@@ -1108,7 +1126,8 @@ def build_queue(state, catalog_by_key, scanned_sources, report):
                 "key": task["key"], "title": task["chosen"]["title"],
                 "source": task["chosen"]["source"],
                 "catalog_chapters": candidate_chapters(
-                    task["candidates"], task["chosen"]),
+                    task["candidates"], task["chosen"],
+                    e.get("chapters_have")),
                 "chapters_have": e.get("chapters_have"),
                 "delta": task["delta"], "status": task["status"],
                 "mode": e.get("mode"),
@@ -1327,7 +1346,8 @@ CHAPTER_THREADS = {"mtc": 6, "apptruyenpro": 2, "truyencv": 1,
 
 
 def _set_baseline(entry, task, cand):
-    chapters = candidate_chapters(task["candidates"], cand)
+    chapters = candidate_chapters(task["candidates"], cand,
+                                  entry.get("chapters_have"))
     if chapters is not None:
         entry["catalog_baseline"] = chapters
 
@@ -1647,6 +1667,9 @@ def main():
                                          "tangthuvien")
     ap.add_argument("--dry-run", action="store_true",
                     help="quét + lập kế hoạch, không tải/xoá/chuyển")
+    ap.add_argument("--rebuild-state", action="store_true",
+                    help="dựng lại state từ listing + progress cũ, "
+                         "bỏ state hiện tại (bảo trì)")
     ap.add_argument("--toc-check-cap", type=int, default=300,
                     help="số truyện kiểm tra toc xoay vòng tối đa/lượt")
     args = ap.parse_args()
@@ -1683,7 +1706,12 @@ def main():
     folders_by_mode = {mode: bucket.list_folders(mode) for mode in MODES}
     log(f"folder hiện có: " + ", ".join(
         f"{m}={len(folders_by_mode[m])}" for m in MODES))
-    state, is_bootstrap = load_state(bucket)
+    if args.rebuild_state:
+        log("REBUILD STATE theo yêu cầu: bỏ state hiện tại, dựng lại "
+            "từ listing + progress cũ")
+        state, is_bootstrap = None, True
+    else:
+        state, is_bootstrap = load_state(bucket)
     if is_bootstrap:
         state = bootstrap_from_progress(bucket, folders_by_mode)
     else:

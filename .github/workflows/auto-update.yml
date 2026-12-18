@@ -31,6 +31,12 @@ on:
         default: "false"
         type: choice
         options: ["false", "true"]
+      rebuild_state:
+        description: "true = dựng lại state từ listing + progress cũ (bảo trì)"
+        required: true
+        default: "false"
+        type: choice
+        options: ["false", "true"]
       sources:
         description: "Nguồn quét, cách nhau dấu phẩy (mtc,apptruyenpro,truyencv,tangthuvien)"
         required: true
@@ -61,7 +67,9 @@ jobs:
           MAX_MINUTES: ${{ inputs.max_minutes || '300' }}
           DRY_RUN: ${{ inputs.dry_run || 'false' }}
           SOURCES: ${{ inputs.sources || 'mtc,apptruyenpro,truyencv,tangthuvien' }}
+          REBUILD_STATE: ${{ inputs.rebuild_state || 'false' }}
         run: |
           ARGS="--max-stories $MAX_STORIES --max-chapters $MAX_CHAPTERS --max-minutes $MAX_MINUTES --sources $SOURCES"
           if [ "$DRY_RUN" = "true" ]; then ARGS="$ARGS --dry-run"; fi
+          if [ "$REBUILD_STATE" = "true" ]; then ARGS="$ARGS --rebuild-state"; fi
           python auto/auto_update.py $ARGS
