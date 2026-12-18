@@ -731,6 +731,11 @@ def load_bundled_plan():
     gz = here / "plan.json.gz"
     if gz.exists():
         return json.loads(gzip.decompress(gz.read_bytes()).decode("utf-8"))
+    b64 = here / "plan.json.gz.b64"  # Space commit API từ chối binary
+    if b64.exists():
+        import base64
+        raw = base64.b64decode(b64.read_text())
+        return json.loads(gzip.decompress(raw).decode("utf-8"))
     return json.loads((here / "plan.json").read_text(encoding="utf-8"))
 
 
