@@ -825,8 +825,10 @@ def download_story(client, storage, book, prior_rec=None,
     # resume (phân biệt folder của mình với folder kho cũ).
     cover_missing = "cover.png" not in existing
     if cover_missing:
-        png = client.fetch_cover_png(
-            detail.get("cover_url") or book.get("cover"))
+        cover_url = detail.get("cover_url") or book.get("cover") or ""
+        if "poster//" in cover_url:  # MTC slug rỗng: cover hỏng phía nguồn
+            cover_url = ""
+        png = client.fetch_cover_png(cover_url)
         if png:
             storage.write_story_file(prefix, folder, "cover.png", png)
             cover_missing = False
