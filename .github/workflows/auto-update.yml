@@ -16,7 +16,7 @@ on:
       max_stories:
         description: "Số truyện xử lý tối đa mỗi lượt"
         required: true
-        default: "200"
+        default: "2000"
       max_chapters:
         description: "Số chương tải tối đa mỗi lượt"
         required: true
@@ -62,7 +62,7 @@ jobs:
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_HUB_DISABLE_PROGRESS_BARS: "1"
-          MAX_STORIES: ${{ inputs.max_stories || '200' }}
+          MAX_STORIES: ${{ inputs.max_stories || '2000' }}
           MAX_CHAPTERS: ${{ inputs.max_chapters || '20000' }}
           MAX_MINUTES: ${{ inputs.max_minutes || '300' }}
           DRY_RUN: ${{ inputs.dry_run || 'false' }}
