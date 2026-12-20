@@ -20,11 +20,11 @@ on:
       max_chapters:
         description: "Số chương tải tối đa mỗi lượt"
         required: true
-        default: "20000"
+        default: "40000"
       max_minutes:
         description: "Ngân sách phút mỗi lượt (gồm quét catalog)"
         required: true
-        default: "300"
+        default: "330"
       dry_run:
         description: "true = chỉ quét + lập kế hoạch, không tải/xoá/chuyển"
         required: true
@@ -63,8 +63,8 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_HUB_DISABLE_PROGRESS_BARS: "1"
           MAX_STORIES: ${{ inputs.max_stories || '2000' }}
-          MAX_CHAPTERS: ${{ inputs.max_chapters || '20000' }}
-          MAX_MINUTES: ${{ inputs.max_minutes || '300' }}
+          MAX_CHAPTERS: ${{ inputs.max_chapters || '40000' }}
+          MAX_MINUTES: ${{ inputs.max_minutes || '330' }}
           DRY_RUN: ${{ inputs.dry_run || 'false' }}
           SOURCES: ${{ inputs.sources || 'mtc,apptruyenpro,truyencv,tangthuvien' }}
           REBUILD_STATE: ${{ inputs.rebuild_state || 'false' }}

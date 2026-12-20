@@ -1668,8 +1668,8 @@ def _process_with_candidate(bucket, state, task, entry, cand, budget,
 def main():
     ap = argparse.ArgumentParser(description="Auto cập nhật kho truyện")
     ap.add_argument("--max-stories", type=int, default=2000)
-    ap.add_argument("--max-chapters", type=int, default=20000)
-    ap.add_argument("--max-minutes", type=int, default=300)
+    ap.add_argument("--max-chapters", type=int, default=40000)
+    ap.add_argument("--max-minutes", type=int, default=330)
     ap.add_argument("--sources", default="mtc,apptruyenpro,truyencv,"
                                          "tangthuvien")
     ap.add_argument("--dry-run", action="store_true",
