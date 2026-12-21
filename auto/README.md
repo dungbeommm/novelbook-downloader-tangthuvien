@@ -52,7 +52,7 @@ khác, chỉ giữ tool AUTO trên GitHub).
      description, status, cover, total_chapters, chapters[]`),
      `cover.png`, `NNNN - <tên chương>.txt` nội dung thuần.
 4. **Giới hạn mỗi lượt** (inputs của workflow, mặc định
-   `max_stories=2000`, `max_chapters=40000`, `max_minutes=330`): phần
+   `max_stories=2000`, `max_chapters=100000`, `max_minutes=330`): phần
    còn lại lưu vào `state.pending` để lượt sau làm tiếp, không chạy
    vô hạn. Một truyện đơn lẻ dài hơn ngân sách chương vẫn được xử lý
    (tránh kẹt vĩnh viễn) nhưng vẫn bị chặn bởi `max_minutes`, phần dở
