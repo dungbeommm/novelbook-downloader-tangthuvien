@@ -1,0 +1,114 @@
+name: Epub DaXong
+
+# Đóng epub song song cho KhoTruyen/DaXong -> KhoTruyen/Epub/DaXong
+# (Young chốt 2026-12-23, giữ nguyên txt). Workflow riêng, không đụng
+# Auto Update. Lịch 6h lệch pha Auto Update (phút 47): quét diff,
+# truyện mới vào DaXong / được bù chương thì đóng/đóng lại.
+# State/progress/report trong bucket _catalog_epub/, catalog tại
+# KhoTruyen/Epub/epub-catalog.json. Chi tiết: epub/README.md
+on:
+  schedule:
+    - cron: "47 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "test = đóng folders chỉ định; full = toàn bộ còn thiếu; diff = chỉ truyện mới/đổi chương; catalog = chỉ gộp catalog"
+        required: true
+        default: "diff"
+        type: choice
+        options: ["diff", "full", "test", "catalog"]
+      shards:
+        description: "Số shard song song (tối đa 20)"
+        required: true
+        default: "4"
+      max_minutes:
+        description: "Ngân sách phút mỗi shard"
+        required: true
+        default: "330"
+      workers:
+        description: "Luồng đóng truyện trong 1 shard"
+        required: true
+        default: "4"
+      limit:
+        description: "Giới hạn số truyện (0 = không giới hạn)"
+        required: true
+        default: "0"
+      folders:
+        description: "mode test: tên folder DaXong cách nhau dấu ;"
+        required: false
+        default: ""
+
+concurrency:
+  group: epub-build
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    outputs:
+      todo: ${{ steps.plan.outputs.todo }}
+      shard_list: ${{ steps.plan.outputs.shard_list }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install "huggingface_hub>=2.5" "requests>=2.32"
+      - name: Plan
+        id: plan
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_HUB_DISABLE_PROGRESS_BARS: "1"
+          MODE: ${{ inputs.mode || 'diff' }}
+          SHARDS: ${{ inputs.shards || '4' }}
+          LIMIT: ${{ inputs.limit || '0' }}
+          FOLDERS: ${{ inputs.folders || '' }}
+        run: |
+          python epub/build_epub.py plan --mode "$MODE" --shards "$SHARDS" \
+            --limit "$LIMIT" --folders "$FOLDERS"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.todo != '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shard_list) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install "huggingface_hub>=2.5" "requests>=2.32"
+      - name: Build epub shard ${{ matrix.shard }}
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_HUB_DISABLE_PROGRESS_BARS: "1"
+          MAX_MINUTES: ${{ inputs.max_minutes || '330' }}
+          WORKERS: ${{ inputs.workers || '4' }}
+        run: |
+          python epub/build_epub.py build --shard "${{ matrix.shard }}" \
+            --max-minutes "$MAX_MINUTES" --workers "$WORKERS"
+
+  catalog:
+    needs: [plan, build]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install "huggingface_hub>=2.5" "requests>=2.32"
+      - name: Merge state + epub catalog
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_HUB_DISABLE_PROGRESS_BARS: "1"
+        run: python epub/build_epub.py catalog
