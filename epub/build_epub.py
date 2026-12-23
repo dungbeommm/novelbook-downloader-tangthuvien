@@ -486,7 +486,7 @@ def cmd_plan(args):
         done = skipped = 0
     else:
         todo, done, skipped = compute_todo(
-            bucket, folders, state, existing, auto_map, force=False)
+            src, folders, state, existing, auto_map, force=False)
     if args.limit and len(todo) > args.limit:
         todo = todo[:args.limit]
     log(f"todo {len(todo)}, đã xong {done}, bỏ qua 0-txt {skipped}")
