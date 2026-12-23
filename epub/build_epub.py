@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Đóng epub song song cho KhoTruyen/DaXong -> KhoTruyen/Epub/DaXong.
+"""Đóng epub song song cho KhoTruyen/DaXong (NovelBook_TruyenCloud)
+-> DaXong/ trong bucket riêng uri410/NovelBook_Epub (chuyển hẳn 2026-12-23).
 
 Young chốt 2026-12-23: epub song song, GIỮ NGUYÊN txt/info/cover nguồn.
 Không đóng DangRa hàng loạt. Workflow riêng (epub.yml), không sửa
@@ -10,7 +11,7 @@ truyện mới vào DaXong hoặc downloaded đổi (bù chương) thì đóng/�
 Lệnh:
   plan    --mode test|full|diff [--shards N] [--limit N] [--folders "A;B"]
   build   --shard K --max-minutes M [--workers W]
-  catalog (gộp progress -> state + KhoTruyen/Epub/epub-catalog.json)
+  catalog (gộp progress -> state + epub-catalog.json ở gốc NovelBook_Epub)
 """
 import argparse
 import base64
@@ -34,10 +35,11 @@ from pathlib import Path
 
 import requests
 
-BUCKET = "uri410/NovelBook_TruyenCloud"
+SRC_BUCKET = "uri410/NovelBook_TruyenCloud"  # txt/info/cover + state Auto Update
+EPUB_BUCKET = "uri410/NovelBook_Epub"      # epub + catalog + state epub
 DAXONG = "KhoTruyen/DaXong"
-EPUB_DIR = "KhoTruyen/Epub/DaXong"
-CATALOG_REL = "KhoTruyen/Epub/epub-catalog.json"
+EPUB_DIR = "DaXong"
+CATALOG_REL = "epub-catalog.json"
 STATE_DIR = "_catalog_epub"
 STATE_REL = f"{STATE_DIR}/state.json.gz"
 PLAN_REL = f"{STATE_DIR}/plan.json.gz"
@@ -60,7 +62,8 @@ def now_iso():
 
 # ---------------------------------------------------------------- bucket IO
 class Bucket:
-    def __init__(self):
+    def __init__(self, bucket_id):
+        self.bucket_id = bucket_id
         if not TOKEN:
             raise SystemExit("HF_TOKEN env var is required (repo secret).")
         from huggingface_hub import HfApi
@@ -71,7 +74,7 @@ class Bucket:
     def tree(self, prefix, recursive=False):
         """Liệt kê tree API limit=1000 + cursor (sort=path)."""
         out, cursor = [], None
-        url = (f"https://huggingface.co/api/buckets/{BUCKET}/tree/"
+        url = (f"https://huggingface.co/api/buckets/{self.bucket_id}/tree/"
                + urllib.parse.quote(prefix, safe="/"))
         while True:
             params = {"limit": 1000, "recursive": str(recursive).lower(),
@@ -119,12 +122,12 @@ class Bucket:
         """pairs: [(remote, local_path)] batch xet download."""
         if pairs:
             self.api.download_bucket_files(
-                BUCKET, [(r, str(l)) for r, l in pairs])
+                self.bucket_id, [(r, str(l)) for r, l in pairs])
 
     def read_bytes(self, rel):
         tmp = Path(tempfile.mkdtemp()) / "x.bin"
         try:
-            self.api.download_bucket_files(BUCKET, [(rel, str(tmp))],
+            self.api.download_bucket_files(self.bucket_id, [(rel, str(tmp))],
                                            raise_on_missing_files=True)
             return tmp.read_bytes()
         except Exception:
@@ -147,7 +150,7 @@ class Bucket:
         from huggingface_hub import batch_bucket_files
         for attempt in range(4):
             try:
-                batch_bucket_files(BUCKET, add=adds, token=TOKEN)
+                batch_bucket_files(self.bucket_id, add=adds, token=TOKEN)
                 return
             except Exception as e:
                 msg = str(e)
@@ -166,7 +169,7 @@ class Bucket:
 
     def bucket_info(self):
         try:
-            info = self.api.bucket_info(BUCKET)
+            info = self.api.bucket_info(self.bucket_id)
             return {"total_files": getattr(info, "total_files", None)
                     or getattr(info, "totalFiles", None),
                     "size": getattr(info, "size", None)}
@@ -466,12 +469,12 @@ def read_infos(bucket, folders):
 
 
 def cmd_plan(args):
-    bucket = Bucket()
+    src, dst = Bucket(SRC_BUCKET), Bucket(EPUB_BUCKET)
     started = time.time()
-    folders = sorted(bucket.list_folders(DAXONG))
-    existing = {e["path"] for e in bucket.list_files(EPUB_DIR)}
-    state = load_merged_state(bucket)
-    auto_map = load_auto_map(bucket)
+    folders = sorted(src.list_folders(DAXONG))
+    existing = {e["path"] for e in dst.list_files(EPUB_DIR)}
+    state = load_merged_state(dst)
+    auto_map = load_auto_map(src)
     log(f"DaXong {len(folders)} folder, epub hiện có {len(existing)}, "
         f"state {len(state)} truyện, auto-map {len(auto_map)}")
     if args.folders:
@@ -490,7 +493,7 @@ def cmd_plan(args):
 
     meta = {}
     if args.mode == "full" and todo:
-        meta = read_infos(bucket, todo)
+        meta = read_infos(src, todo)
         claimed = {}
         for folder, entry in state.items():
             if entry.get("status") == "done" and entry.get("epub_path"):
@@ -516,7 +519,7 @@ def cmd_plan(args):
             "total_daxong": len(folders), "todo": len(todo),
             "done_before": done, "skipped_zero": skipped,
             "shards": shards, "meta": meta}
-    bucket.write_json(PLAN_REL, plan, gz=True)
+    dst.write_json(PLAN_REL, plan, gz=True)
     log(f"đã ghi plan {len(shards)} shard, {time.time() - started:.0f}s")
     out = os.environ.get("GITHUB_OUTPUT")
     if out:
@@ -533,21 +536,21 @@ def cmd_plan(args):
 
 # ---------------------------------------------------------------- build
 def cmd_build(args):
-    bucket = Bucket()
+    src, dst = Bucket(SRC_BUCKET), Bucket(EPUB_BUCKET)
     started = time.time()
     deadline = started + args.max_minutes * 60
-    plan = bucket.read_json_gz(PLAN_REL)
+    plan = dst.read_json_gz(PLAN_REL)
     if not plan or args.shard >= len(plan.get("shards") or []):
         raise SystemExit("không có plan / shard ngoài plan")
     my_folders = plan["shards"][args.shard]
     meta = plan.get("meta") or {}
-    state = load_merged_state(bucket)
-    existing = {e["path"] for e in bucket.list_files(EPUB_DIR)}
+    state = load_merged_state(dst)
+    existing = {e["path"] for e in dst.list_files(EPUB_DIR)}
     claimed = {}
     for folder, entry in state.items():
         if entry.get("status") == "done" and entry.get("epub_path"):
             claimed[entry["epub_path"].rsplit("/", 1)[-1]] = folder
-    default_cover = bucket.read_bytes(DEFAULT_COVER_REL)
+    default_cover = src.read_bytes(DEFAULT_COVER_REL)
     log(f"shard {args.shard}: {len(my_folders)} truyện, "
         f"bìa mặc định {'có' if default_cover else 'KHÔNG tải được'}")
 
@@ -576,7 +579,7 @@ def cmd_build(args):
             return
         adds = [(str(local), remote)
                 for local, remote, _ in pending_uploads]
-        bucket.upload(adds)
+        dst.upload(adds)
         for local, remote, entry in pending_uploads:
             progress["stories"][entry["folder"]] = entry
             stats["done"] += 1
@@ -585,7 +588,7 @@ def cmd_build(args):
             local.unlink(missing_ok=True)
         pending_uploads.clear()
         progress["updated_at"] = now_iso()
-        bucket.write_json(progress_rel, progress)
+        dst.write_json(progress_rel, progress)
         elapsed = max(time.time() - started, 1)
         log(f"shard {args.shard}: xong {stats['done']}/{len(todo)} truyện, "
             f"{stats['chapters']} chương, "
@@ -598,7 +601,7 @@ def cmd_build(args):
             return folder, None, None, "deferred"
         try:
             entry, local = process_story(
-                bucket, folder, meta.get(folder), claimed,
+                src, folder, meta.get(folder), claimed,
                 default_cover, workdir)
             return folder, entry, local, None
         except Exception as e:
@@ -627,7 +630,7 @@ def cmd_build(args):
                     flush_uploads()
     flush_uploads()
     progress["updated_at"] = now_iso()
-    bucket.write_json(progress_rel, progress)
+    dst.write_json(progress_rel, progress)
     elapsed = time.time() - started
     report = {"shard": args.shard, "mode": plan.get("mode"),
               "finished_at": now_iso(), "elapsed_s": round(elapsed),
@@ -637,7 +640,7 @@ def cmd_build(args):
               "chapters_per_min": round(
                   stats["chapters"] / max(elapsed, 1) * 60, 1)}
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    bucket.write_json(f"{STATE_DIR}/report-shard{args.shard}-{ts}.json",
+    dst.write_json(f"{STATE_DIR}/report-shard{args.shard}-{ts}.json",
                       report)
     log(f"shard {args.shard} KẾT THÚC: {json.dumps(report, ensure_ascii=False)}")
     shutil.rmtree(workdir, ignore_errors=True)
@@ -646,12 +649,12 @@ def cmd_build(args):
 
 # ---------------------------------------------------------------- catalog
 def cmd_catalog(args):
-    bucket = Bucket()
-    folders = sorted(bucket.list_folders(DAXONG))
+    src, dst = Bucket(SRC_BUCKET), Bucket(EPUB_BUCKET)
+    folders = sorted(src.list_folders(DAXONG))
     folder_set = set(folders)
-    epub_files = {e["path"]: e for e in bucket.list_files(EPUB_DIR)}
-    state = load_merged_state(bucket)
-    auto_map = load_auto_map(bucket)
+    epub_files = {e["path"]: e for e in dst.list_files(EPUB_DIR)}
+    state = load_merged_state(dst)
+    auto_map = load_auto_map(src)
     catalog, skipped, errors, missing = [], [], [], []
     for folder in folders:
         entry = state.get(folder)
@@ -676,9 +679,9 @@ def cmd_catalog(args):
     total_bytes = sum(c["size"] or 0 for c in catalog)
     payload = {"generated_at": now_iso(), "count": len(catalog),
                "total_bytes": total_bytes, "stories": catalog}
-    bucket.write_json(CATALOG_REL, payload)
+    dst.write_json(CATALOG_REL, payload)
     # state gọn: chỉ truyện còn trong DaXong
-    bucket.write_json(STATE_REL, {
+    dst.write_json(STATE_REL, {
         "version": 1, "updated_at": now_iso(),
         "stories": {f: state[f] for f in folders if f in state}}, gz=True)
     extra_epubs = sorted(set(epub_files)
@@ -692,8 +695,8 @@ def cmd_catalog(args):
               "missing_count": len(missing), "missing_sample": missing[:50],
               "extra_epubs_count": len(extra_epubs),
               "extra_epubs_sample": extra_epubs[:50],
-              "bucket": bucket.bucket_info()}
-    bucket.write_json(f"{STATE_DIR}/last-catalog-report.json", report)
+              "bucket": dst.bucket_info()}
+    dst.write_json(f"{STATE_DIR}/last-catalog-report.json", report)
     log(json.dumps({k: v for k, v in report.items()
                     if k not in ("skipped_zero", "errors",
                                  "missing_sample", "extra_epubs_sample")},
