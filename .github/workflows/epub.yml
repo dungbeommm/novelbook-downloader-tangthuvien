@@ -1,11 +1,12 @@
 name: Epub DaXong
 
-# Đóng epub song song cho KhoTruyen/DaXong -> KhoTruyen/Epub/DaXong
-# (Young chốt 2026-12-23, giữ nguyên txt). Workflow riêng, không đụng
+# Đóng epub song song cho KhoTruyen/DaXong (bucket NovelBook_TruyenCloud,
+# giữ nguyên txt) -> DaXong/ trong bucket riêng uri410/NovelBook_Epub
+# (Young chốt chuyển hẳn 2026-12-23). Workflow riêng, không đụng
 # Auto Update. Lịch 6h lệch pha Auto Update (phút 47): quét diff,
 # truyện mới vào DaXong / được bù chương thì đóng/đóng lại.
-# State/progress/report trong bucket _catalog_epub/, catalog tại
-# KhoTruyen/Epub/epub-catalog.json. Chi tiết: epub/README.md
+# State/progress/report: _catalog_epub/ + epub-catalog.json trong
+# NovelBook_Epub. Chi tiết: epub/README.md
 on:
   schedule:
     - cron: "47 */6 * * *"
