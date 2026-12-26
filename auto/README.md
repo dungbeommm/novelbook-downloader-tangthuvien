@@ -83,6 +83,24 @@ khác, chỉ giữ tool AUTO trên GitHub).
   `_catalog_auto/state.json.gz` (xoá entry hoặc đặt `banned=false`,
   xoá `banned_sources`) rồi upload lại.
 
+## Catalog truyện (catalog.json / catalog-lite.json)
+
+Sau mỗi lượt Auto Update **thành công**, workflow **Regen Catalog**
+(`.github/workflows/regen-catalog.yml`, trigger `workflow_run`, Young
+chốt 2026-12-26) tự tạo lại `KhoTruyen/catalog.json` và
+`KhoTruyen/catalog-lite.json` trên bucket để catalog web không bị cũ
+dần. Script `auto/regen_catalog.py` merge tăng dần: giữ
+title/author/description của truyện đã có trong catalog, cập nhật
+status/total_chapters/path/cover theo state (kể cả truyện chuyển
+DangRa↔DaXong), chỉ tải `info.json` cho truyện mới, bỏ truyện
+banned/gone/không còn trong state; schema giữ nguyên bản cũ
+(catalog-lite = catalog bỏ `description`). Lỗi tải catalog/state,
+info.json truyện mới lỗi > 5%, tổng hụt > 2% hoặc bỏ > 500 truyện cũ
+thì abort không upload, giữ nguyên catalog cũ. Chạy tay: tab
+**Actions → Regen Catalog → Run workflow** (có `dry_run` để kiểm tra
+trước, không upload). Workflow này không chặn/không làm chậm Auto
+Update; concurrency group `regen-catalog` chống chạy chồng.
+
 ## Chạy tay
 
 Tab **Actions → Auto Update → Run workflow**, chọn:
@@ -112,8 +130,10 @@ HF_TOKEN=<token> python auto/auto_update.py --max-stories 20 --max-chapters 2000
 | Đường dẫn | Vai trò |
 |---|---|
 | `auto/auto_update.py` | Tool AUTO (quét catalog, state, xử lý, báo cáo) |
+| `auto/regen_catalog.py` | Tạo lại catalog.json/catalog-lite.json sau mỗi lượt AUTO |
 | `auto/requirements.txt` | Thư viện Python |
 | `.github/workflows/auto-update.yml` | Lịch 6 giờ + chạy tay |
+| `.github/workflows/regen-catalog.yml` | Regen catalog sau Auto Update + chạy tay |
 | `tangthuvien.py`, `vbook_engine.py`, `ext/`, `assets/` | Adapter Tàng Thư Viện qua extension vBook (giữ lại cho tool AUTO) |
 | `download3kho/download3kho.py` | Adapter MTC/AppTruyenPro/TruyệnCV.io (giữ lại cho tool AUTO) |
 

@@ -1,0 +1,50 @@
+name: Regen Catalog
+
+# Tạo lại KhoTruyen/catalog.json + catalog-lite.json trên bucket
+# uri410/NovelBook_TruyenCloud sau mỗi lượt Auto Update thành công
+# (Young chốt 2026-12-26), để catalog truyện trên web không bị cũ
+# dần như bản tạo tay 2026-12-18. Merge tăng dần từ catalog cũ +
+# state _catalog_auto/state.json.gz, chỉ tải info.json cho truyện
+# mới. Chi tiết + quy tắc an toàn: auto/regen_catalog.py, auto/README.md
+on:
+  workflow_run:
+    workflows: ["Auto Update"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "true = chỉ merge + báo cáo, không upload catalog"
+        required: true
+        default: "false"
+        type: choice
+        options: ["false", "true"]
+
+# Không chạy chồng lượt regen (lượt sau xếp hàng chờ).
+concurrency:
+  group: regen-catalog
+  cancel-in-progress: false
+
+jobs:
+  regen-catalog:
+    # Chỉ chạy khi Auto Update thành công, hoặc khi chạy tay.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r auto/requirements.txt
+      - name: Regen catalog
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_HUB_DISABLE_PROGRESS_BARS: "1"
+          DRY_RUN: ${{ inputs.dry_run || 'false' }}
+        run: |
+          ARGS=""
+          if [ "$DRY_RUN" = "true" ]; then ARGS="--dry-run"; fi
+          python auto/regen_catalog.py $ARGS
