@@ -57,7 +57,7 @@ STATE_REL = "_catalog_auto/state.json.gz"
 MODES = ("DaXong", "DangRa")
 STATUS_OF_MODE = {"DaXong": "Hoàn Thành", "DangRa": "Đang Ra"}
 VN_TZ = timezone(timedelta(hours=7))
-FETCH_WORKERS = 32
+FETCH_WORKERS = 12
 MAX_FETCH_FAIL_RATIO = 0.05
 MAX_SHRINK_RATIO = 0.02
 MAX_DROPPED = 500
@@ -121,32 +121,56 @@ def resolve_url(rel):
 # ---------------------------------------------------------------------------
 # Tải info.json + kiểm tra cover.png cho truyện mới (song song, có retry)
 # ---------------------------------------------------------------------------
+def _backoff(attempt, response=None):
+    wait = 3 * (2 ** attempt) + random.uniform(0, 2)
+    if response is not None and response.status_code == 429:
+        try:
+            wait = max(wait, min(60, float(
+                response.headers.get("Retry-After", 0))))
+        except (TypeError, ValueError):
+            pass
+    time.sleep(wait)
+
+
 def fetch_info(session, path):
-    """info.json của truyện mới; None = lỗi/không có sau mọi retry."""
-    for attempt in range(3):
+    """info.json của truyện mới; None = lỗi/không có sau mọi retry.
+
+    Lượt chạy tay đầu tiên (2026-12-26) 32 worker burst khiến 132/1620
+    request lỗi (nghi 429) và guard >5% abort đúng thiết kế; nên giữ
+    concurrency thấp + backoff dài + tôn trọng Retry-After.
+    """
+    for attempt in range(5):
         try:
             r = session.get(resolve_url(f"{path}/info.json"), timeout=30)
             if r.status_code == 404:
                 return None  # không có info.json, retry cũng vậy
+            if r.status_code == 429 or r.status_code >= 500:
+                if attempt < 4:
+                    _backoff(attempt, r)
+                    continue
+                return None
             r.raise_for_status()
             return r.json()
         except Exception:
-            if attempt < 2:
-                time.sleep(2 * (attempt + 1) + random.uniform(0, 1))
+            if attempt < 4:
+                _backoff(attempt)
     return None
 
 
 def check_cover(session, path):
     """cover.png có tồn tại không (info.json luôn ghi cover.png kể cả
     khi file thiếu, nên phải HEAD kiểm tra thật như bản catalog cũ)."""
-    for attempt in range(3):
+    for attempt in range(5):
         try:
             r = session.head(resolve_url(f"{path}/cover.png"),
                              timeout=30, allow_redirects=True)
-            return r.status_code == 200
+            if r.status_code in (200, 404):
+                return r.status_code == 200
+            if attempt < 4:
+                _backoff(attempt, r)
         except Exception:
-            if attempt < 2:
-                time.sleep(2 * (attempt + 1) + random.uniform(0, 1))
+            if attempt < 4:
+                _backoff(attempt)
     return False
 
 
@@ -280,6 +304,16 @@ def main():
                 except Exception:
                     result = None if kind == "info" else False
                 (infos if kind == "info" else covers)[path] = result
+        failed_paths = [p for p, _ in to_fetch if infos.get(p) is None]
+        if failed_paths:
+            log(f"  retry info.json lỗi ở nhịp chậm: {len(failed_paths)} truyện")
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                for path, info in zip(
+                        failed_paths,
+                        pool.map(lambda p: fetch_info(session, p),
+                                 failed_paths)):
+                    if info is not None:
+                        infos[path] = info
         for path, entry in to_fetch:
             mode, folder = entry["mode"], entry["folder"]
             info, has_cover = infos.get(path), covers.get(path, False)
